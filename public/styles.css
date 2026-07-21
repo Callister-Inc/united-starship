@@ -1,0 +1,33 @@
+:root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif; background: #17120f; color: #fff3df; }
+* { box-sizing: border-box; }
+body { margin: 0; width: 390px; min-height: 560px; background: #17120f; }
+body.approval-page { width: 420px; min-height: 600px; }
+.warning { position: sticky; top: 0; z-index: 10; padding: 12px 16px; background: #ff4d3d; color: #17120f; font-size: 13px; line-height: 1.35; border-bottom: 2px solid #ff8c5a; }
+main { padding: 16px; }
+h1, h2, h3, p { margin-top: 0; }
+h1 { font-size: 22px; margin-bottom: 4px; }
+h2 { font-size: 15px; margin: 22px 0 10px; color: #ffb79d; text-transform: uppercase; letter-spacing: .08em; }
+.muted { color: #b7a99d; font-size: 12px; }
+.card { min-width: 0; padding: 13px; margin: 10px 0; border: 1px solid #4f4038; border-radius: 12px; background: #211a16; }
+.row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.row > * { min-width: 0; }
+.between { justify-content: space-between; }
+.stack { display: grid; gap: 9px; }
+input, select, textarea, button { width: 100%; border-radius: 9px; border: 1px solid #5c4a40; padding: 10px; font: inherit; color: #fff3df; background: #2b211c; }
+textarea { min-height: 110px; resize: vertical; }
+button { cursor: pointer; background: #ff694f; color: #17120f; border: 0; font-weight: 750; }
+button.secondary { background: #40332c; color: #fff3df; }
+button.danger { background: #c8382d; color: white; }
+button.small { width: auto; padding: 7px 10px; font-size: 12px; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+.address, code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.address { font-size: 12px; color: #dbc8b7; }
+.balance { font-size: 28px; font-weight: 800; margin: 8px 0; }
+.tabs { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 5px; margin: 16px 0; }
+.tabs button { padding: 8px 3px; font-size: 11px; background: #342821; color: #d8c6b8; }
+.tabs button.active { background: #ff694f; color: #17120f; }
+.pill { display: inline-block; padding: 3px 7px; border-radius: 99px; background: #3b3029; color: #ffb79d; font-size: 11px; }
+.error { padding: 10px; border: 1px solid #ff4d3d; color: #ff9d8c; border-radius: 9px; font-size: 12px; }
+.success { color: #86e7a3; font-size: 12px; }
+pre { max-height: 260px; overflow: auto; white-space: pre-wrap; font-size: 11px; background: #100c0a; padding: 10px; border-radius: 9px; }
+.approval-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; position: sticky; bottom: 0; padding-top: 14px; background: #17120f; }
