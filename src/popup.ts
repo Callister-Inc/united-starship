@@ -35,7 +35,7 @@ let feedback = '';
 let feedbackError = false;
 
 // create-wallet flow (the seed is held only in this popup's memory until the final commit)
-type CreateFlow = { step: 1 | 2 | 3; wordCount: 12 | 24; passphrase: string; mnemonic: string; saved: boolean; quiz: number[] };
+type CreateFlow = { step: 1 | 2 | 3; wordCount: 12 | 24; passphrase: string; mnemonic: string; saved: boolean; quiz: number[]; draftPass: string };
 let create: CreateFlow | null = null;
 let importTab: 'seed' | 'key' = 'seed';
 let reveal: { kind: 'seed' | 'key'; accountId?: string; secret?: string } | null = null;
@@ -43,12 +43,16 @@ let reveal: { kind: 'seed' | 'key'; accountId?: string; secret?: string } | null
 const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]!);
 const fmtBalance = (value?: string) => value === undefined ? '' : Number(value).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
+// Collapse verbose library errors (e.g. viem's multi-line "...\n\nVersion: viem@x")
+// into a single readable line for the feedback banner.
+const cleanError = (message: string) => message.split(/\n\nVersion:/)[0]!.replace(/\s*\n\s*/g, ' ').trim() || 'Request failed';
+
 async function call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   const response = await chrome.runtime.sendMessage({ target: 'BACKGROUND', type: 'UI_REQUEST', method, params }) as {
     result?: T;
     error?: { message?: string } | string;
   };
-  if (response?.error) throw new Error(typeof response.error === 'string' ? response.error : response.error.message ?? 'Request failed');
+  if (response?.error) throw new Error(cleanError(typeof response.error === 'string' ? response.error : response.error.message ?? 'Request failed'));
   return response.result as T;
 }
 
@@ -148,7 +152,7 @@ function createView(flow: CreateFlow): string {
             <option value="24" ${flow.wordCount === 24 ? 'selected' : ''}>24 words</option>
           </select>
         </label>
-        <label>Passphrase <span class="dim">min 8 characters</span><input name="passphrase" type="password" minlength="8" required autocomplete="new-password" placeholder="Encrypts the wallet on this device" /></label>
+        <label>Passphrase <span class="dim">min 8 characters</span><input name="passphrase" type="password" minlength="8" required autocomplete="new-password" placeholder="Encrypts the wallet on this device" value="${escapeHtml(flow.draftPass)}" /></label>
         <label>Confirm passphrase<input name="confirm" type="password" minlength="8" required autocomplete="new-password" placeholder="Re-enter the passphrase" /></label>
         <button>Generate Secret Recovery Phrase</button>
       </form>
@@ -276,7 +280,6 @@ function accountMenuView(current: UiState): string {
   }).join('');
   return `
     <div class="menu-head"><button class="icon-btn" id="menu-close" aria-label="Back">‹</button><strong>Accounts</strong><span class="spacer"></span><button class="small secondary" id="lock">Lock</button></div>
-    ${feedbackHtml()}
     <div class="acct-list">${rows}</div>
     <div class="stack" style="margin-top:12px">
       ${current.keyring.hasSeed ? '<button id="add-account">Add account</button>' : ''}
@@ -310,7 +313,6 @@ function networkMenuView(current: UiState): string {
     </button>`).join('');
   return `
     <div class="menu-head"><button class="icon-btn" id="menu-close" aria-label="Back">‹</button><strong>Networks</strong></div>
-    ${feedbackHtml()}
     <h2>Your networks</h2>
     <div class="net-list">${configured}</div>
     ${catalog ? `<h2>Common networks</h2><div class="net-list">${catalog}</div>` : ''}
@@ -377,7 +379,6 @@ function walletView(current: UiState): string {
   const active = current.keyring.active;
   const bal = current.nativeBalance;
   return `
-    ${feedbackHtml()}
     <div class="wallet-bar">
       <button class="acct-switch" id="open-accounts">
         ${active ? identicon(active.address, 24) : ''}
@@ -411,7 +412,9 @@ function render() {
   else if (menu === 'account') body = accountMenuView(state);
   else if (menu === 'network') body = networkMenuView(state);
   else body = walletView(state);
-  app.innerHTML = `<div class="app-enter">${body}</div>`;
+  // Feedback is rendered here for EVERY view, so validation/RPC errors are always visible
+  // (create, import, unlock and reveal screens otherwise swallow their errors silently).
+  app.innerHTML = `<div class="app-enter">${feedbackHtml()}${body}</div>`;
   bind();
 }
 
@@ -450,7 +453,7 @@ function bind() {
   if (!state) return;
 
   // welcome
-  onClick('#go-create', () => { create = { step: 1, wordCount: 12, passphrase: '', mnemonic: '', saved: false, quiz: [] }; view = 'create'; feedback = ''; render(); });
+  onClick('#go-create', () => { create = { step: 1, wordCount: 12, passphrase: '', mnemonic: '', saved: false, quiz: [], draftPass: '' }; view = 'create'; feedback = ''; render(); });
   onClick('#go-import', () => { view = 'import'; feedback = ''; render(); });
 
   // locked
@@ -473,9 +476,10 @@ function bindCreate() {
   const flow = create;
   onSubmit('#create-form', async (values) => {
     const passphrase = values.passphrase ?? '';
-    if (passphrase !== values.confirm) throw new Error('The passphrases do not match');
-    if (passphrase.length < 8) throw new Error('Use a passphrase of at least 8 characters');
     flow.wordCount = values.wordCount === '24' ? 24 : 12;
+    flow.draftPass = passphrase; // keep the entered passphrase across an error re-render
+    if (passphrase.length < 8) throw new Error('Use a passphrase of at least 8 characters');
+    if (passphrase !== values.confirm) throw new Error('The passphrases do not match');
     flow.passphrase = passphrase;
     const { mnemonic } = await call<{ mnemonic: string }>('WALLET_GENERATE_MNEMONIC', { wordCount: flow.wordCount });
     flow.mnemonic = mnemonic;
