@@ -17,6 +17,7 @@ await Promise.all([
   cp(resolve(root, 'public/onboarding.html'), resolve(outdir, 'onboarding.html')),
   cp(resolve(root, 'public/styles.css'), resolve(outdir, 'styles.css')),
   cp(resolve(root, 'public/icons'), resolve(outdir, 'icons'), { recursive: true }),
+  cp(resolve(root, 'public/logos'), resolve(outdir, 'logos'), { recursive: true }),
 ]);
 
 const options = {

@@ -67,7 +67,8 @@ const provider = new UnsafeEthereumProvider();
 const info = Object.freeze({
   uuid: '5aa95d65-0f1f-4c63-8f49-7610f1f61d21',
   name: 'UnSafe Wallet',
-  icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="%23ff4d3d"/><path d="M32 8 56 52H8L32 8Z" fill="%2317120f"/><path d="M30 22h4l-1 18h-2l-1-18Zm2 26a3 3 0 1 1 0-6 3 3 0 0 1 0 6Z" fill="white"/></svg>',
+  // The brain-hammer brand mark: steel brain head, brown wooden handle, hazard-amber grip.
+  icon: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%23141a25'/><rect x='29' y='30' width='6' height='26' rx='2' fill='%238a5a2b'/><rect x='29' y='38' width='6' height='6' fill='%23ffc400'/><path d='M14 26c0-8 8-14 18-14s18 6 18 14c0 4-3 6-7 6H21c-4 0-7-2-7-6Z' fill='%239fb0c4'/><path d='M32 12v20' stroke='%232a3342' stroke-width='2'/><path d='M22 20c3 2 3 6 0 8M42 20c-3 2-3 6 0 8' stroke='%232a3342' stroke-width='1.6' fill='none'/></svg>",
   rdns: 'io.blaicos.unsafe',
 });
 

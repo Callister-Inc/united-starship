@@ -237,6 +237,15 @@ pre {
 .hero .hero-fallback img { width: 108px; height: 108px; filter: drop-shadow(0 10px 22px rgba(0, 0, 0, .5)); image-rendering: auto; }
 .hero.webgl-ready .hero-fallback { opacity: 0; pointer-events: none; }
 
+/* Compact popup hero: a shorter mascot band that heads every popup/lock screen. */
+.popup-hero {
+  height: 116px;
+  margin: 0;
+  background: radial-gradient(120% 120% at 50% 0%, rgba(255, 196, 0, .07), transparent 60%);
+  border-bottom: 1px solid var(--line);
+}
+.popup-hero .hero-fallback img { width: 82px; height: 82px; }
+
 /* --- onboarding (expanded tab) ------------------------------------------ */
 .ob-wrap { max-width: 620px; margin: 0 auto; padding: 26px 24px 64px; }
 .hero.ob { height: 320px; }
@@ -252,6 +261,9 @@ pre {
 .ob-feats p { font-size: 11.5px; color: var(--text-2); line-height: 1.5; margin: 0; }
 .ob-import { margin-top: 4px; }
 .ob-import h2 { margin-top: 0; }
+.ob-steps { margin: 6px 0 0; padding-left: 18px; }
+.ob-steps li { font-size: 12.5px; color: var(--text-2); line-height: 1.55; margin-bottom: 6px; }
+.ob-steps b { color: var(--text); }
 .ob-done { display: grid; place-items: center; gap: 10px; text-align: center; padding: 20px; }
 .ob-done .chk { width: 46px; height: 46px; border-radius: 50%; background: #0c2418; color: var(--ok); display: grid; place-items: center; font-size: 24px; font-weight: 850; box-shadow: inset 0 0 0 1px rgba(87, 227, 154, .4); }
 .ob-foot { text-align: center; margin-top: 26px; font-size: 11.5px; }
@@ -265,3 +277,86 @@ a:hover { text-decoration: underline; }
 .app-enter { animation: fade .22s var(--ease) both; }
 @keyframes fade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; } }
+
+/* ======================================================================== */
+/* Wallet UI: HD accounts, network switcher, token catalog                  */
+/* ======================================================================== */
+
+.pop-wm { text-align: center; font-weight: 850; font-size: 20px; letter-spacing: -.4px; margin: 6px 0 2px; }
+.pop-wm span { color: var(--hazard); }
+.tabs.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tag { display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 999px; font-size: 9.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); background: var(--panel-hi); box-shadow: inset 0 0 0 1px var(--line); vertical-align: middle; }
+.check { color: var(--hazard); font-weight: 850; margin-left: auto; padding-left: 8px; }
+.add { color: var(--hazard); font-weight: 850; font-size: 17px; margin-left: auto; padding-left: 8px; }
+.caret { color: var(--text-3); font-size: 10px; }
+
+/* bundled logos + identicons: rounded, crisp marks */
+.netlogo { border-radius: 50%; object-fit: cover; flex: none; display: inline-grid; place-items: center; background: #0f141d; box-shadow: inset 0 0 0 1px var(--line); }
+.netlogo.glyph { color: var(--text); font-weight: 800; background: linear-gradient(150deg, var(--panel-hi), var(--panel)); }
+.ident { border-radius: 50%; flex: none; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
+
+.icon-btn { width: auto; padding: 4px 9px; background: transparent; color: var(--text-2); box-shadow: inset 0 0 0 1px var(--line-2); font-size: 15px; line-height: 1; border-radius: 8px; }
+.icon-btn:hover { background: var(--panel-hi); color: var(--text); }
+.icon-btn.danger { color: var(--danger); box-shadow: inset 0 0 0 1px rgba(255, 90, 82, .35); font-size: 17px; }
+.icon-btn.danger:hover { background: rgba(255, 90, 82, .12); }
+
+/* --- header: account + network switchers -------------------------------- */
+.wallet-bar { display: flex; align-items: center; gap: 8px; margin: 4px 0 10px; }
+.acct-switch { display: flex; align-items: center; gap: 8px; width: auto; flex: 1; min-width: 0; padding: 7px 10px; background: var(--panel-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); text-align: left; }
+.acct-switch:hover { background: var(--panel-hi); }
+.acct-switch-meta { display: grid; min-width: 0; }
+.acct-switch-meta .acct-name { font-size: 12.5px; font-weight: 750; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-switch-meta .address { font-size: 10.5px; }
+.acct-switch .caret { margin-left: auto; }
+.net-switch { display: flex; align-items: center; gap: 6px; width: auto; padding: 7px 10px; background: var(--panel-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); font-size: 11.5px; font-weight: 700; max-width: 46%; }
+.net-switch:hover { background: var(--panel-hi); }
+.net-switch span:not(.caret) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* --- balance card ------------------------------------------------------- */
+.balance-card { text-align: left; }
+.copy-addr { display: inline-flex; align-items: center; gap: 6px; width: auto; padding: 4px 9px; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; font-weight: 600; color: var(--text-2); background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }
+.copy-addr:hover { color: var(--text); background: var(--panel-hi); }
+.copy-addr .copy-ico { font-size: 12px; }
+.tab-body { min-height: 40px; }
+
+/* --- account menu ------------------------------------------------------- */
+.menu-head { display: flex; align-items: center; gap: 10px; margin: 2px 0 12px; }
+.menu-head strong { font-size: 15px; }
+.menu-head .spacer { flex: 1; }
+.acct-list, .net-list { display: grid; gap: 8px; }
+.acct-row { border: 1px solid var(--line); border-radius: var(--radius); background: linear-gradient(180deg, var(--panel-2), var(--panel)); overflow: hidden; }
+.acct-row.active { box-shadow: inset 0 0 0 1px rgba(255, 196, 0, .4); border-color: transparent; }
+.acct-pick { display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 12px; background: transparent; color: var(--text); text-align: left; border-radius: 0; }
+.acct-pick:hover { background: var(--panel-hi); }
+.acct-meta { display: grid; min-width: 0; }
+.acct-name { font-size: 13px; font-weight: 700; }
+.acct-bal { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 650; color: var(--text-2); white-space: nowrap; }
+.acct-actions { display: flex; gap: 6px; padding: 0 12px 11px; }
+.acct-actions button { width: auto; flex: 1; }
+
+/* --- network menu ------------------------------------------------------- */
+.net-row { display: flex; align-items: center; gap: 6px; }
+.net-row .net-pick { flex: 1; }
+.net-pick { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; background: var(--panel-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); text-align: left; }
+.net-pick:hover { background: var(--panel-hi); }
+.net-pick.active, .net-row.active .net-pick { box-shadow: inset 0 0 0 1px rgba(255, 196, 0, .4); }
+.net-pick.catalog { background: transparent; }
+.net-meta { display: grid; min-width: 0; }
+.net-name { font-size: 12.5px; font-weight: 700; }
+
+/* --- assets (tokens) ---------------------------------------------------- */
+.asset-list { display: grid; gap: 7px; }
+.asset-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border-radius: var(--radius); background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); text-align: left; }
+button.asset-row.add { cursor: pointer; }
+button.asset-row.add:hover { background: var(--panel-hi); }
+.asset-meta { display: grid; min-width: 0; }
+.asset-sym { font-size: 13px; font-weight: 750; }
+.asset-bal { margin-left: auto; font-size: 13px; font-weight: 700; white-space: nowrap; }
+
+/* --- seed phrase grid (backup / confirm / reveal) ----------------------- */
+.seed-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin: 12px 0 2px; }
+.seed-grid.blurred { filter: blur(6px); cursor: pointer; user-select: none; }
+.seed-word { display: flex; align-items: center; gap: 6px; padding: 8px 9px; border-radius: 9px; background: #0f141d; box-shadow: inset 0 0 0 1px var(--line-2); font-family: ui-monospace, Menlo, monospace; font-size: 12px; font-weight: 600; }
+.seed-word .n { color: var(--text-3); font-size: 10px; min-width: 15px; text-align: right; }
+.checkline { display: flex; align-items: flex-start; gap: 9px; font-size: 12.5px; color: var(--text-2); font-weight: 600; cursor: pointer; }
+.checkline input { width: auto; margin: 1px 0 0; accent-color: var(--hazard); }

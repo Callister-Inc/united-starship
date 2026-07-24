@@ -1,34 +1,63 @@
 import type { Hex } from './shared';
 import {
-  decryptPrivateKey,
-  encryptPrivateKey,
+  assertValidMnemonic,
+  encryptSecret,
+  generateSeedPhrase,
   keyAddress,
+  mnemonicAddress,
+  normalizePrivateKey,
+  openVault,
+  resolveAccounts,
+  sealVault,
   signPersonalMessage,
   signTransaction,
   signTypedData,
+  type AccountDescriptor,
   type EncryptedVault,
+  type StoredVault,
+  type VaultSecret,
 } from './keyring';
 
 // Offscreen documents expose only a restricted chrome API surface (chrome.runtime is
 // present, the storage API is NOT), so this context never touches persistent storage.
-// The service worker owns the encrypted vault and passes it in by message when needed;
-// the decrypted private key lives only here, in ephemeral offscreen memory.
-let unlockedKey: Hex | null = null;
+// The service worker owns the encrypted vault and passes it in by message; the decrypted
+// seed / private keys live only here, in ephemeral offscreen memory, and are discarded
+// when the browser session ends.
+interface Session {
+  key: CryptoKey;        // non-extractable AES key; kept to re-seal the vault on account changes
+  salt: Uint8Array;
+  secret: VaultSecret;
+  keys: Map<string, Hex>; // lower(address) -> private key, for signing
+}
+let session: Session | null = null;
 
-async function importKey(privateKeyInput: string, passphrase: string): Promise<EncryptedVault> {
-  const vault = await encryptPrivateKey(privateKeyInput, passphrase);
-  unlockedKey = await decryptPrivateKey(vault, passphrase);
+function requireSession(): Session {
+  if (!session) throw new Error('Wallet is locked');
+  return session;
+}
+
+function open(secret: VaultSecret, key: CryptoKey, salt: Uint8Array): Session {
+  session = { key, salt, secret, keys: resolveAccounts(secret).keys };
+  return session;
+}
+
+function descriptorsOf(secret: VaultSecret): AccountDescriptor[] {
+  return resolveAccounts(secret).descriptors;
+}
+
+// Re-encrypt the mutated secret under the same session key (fresh IV) and refresh the
+// in-memory signing keys. Returns the new vault for the service worker to persist.
+async function reseal(secret: VaultSecret): Promise<EncryptedVault> {
+  const current = requireSession();
+  const vault = await encryptSecret(secret, current.key, current.salt);
+  session = { ...current, secret, keys: resolveAccounts(secret).keys };
   return vault;
 }
 
-async function unlock(vault: EncryptedVault, passphrase: string): Promise<Hex> {
-  unlockedKey = await decryptPrivateKey(vault, passphrase);
-  return keyAddress(unlockedKey);
-}
-
-function privateKey() {
-  if (!unlockedKey) throw new Error('Wallet is locked');
-  return unlockedKey;
+function signingKey(address: unknown): Hex {
+  const key = requireSession().keys.get(String(address).toLowerCase());
+  if (!key) throw new Error('That account is not unlocked');
+  return key;
 }
 
 function reviveTransaction(input: Record<string, unknown>): Record<string, unknown> {
@@ -43,20 +72,89 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.target !== 'OFFSCREEN') return false;
   void (async () => {
     switch (message.type) {
-      case 'KEYRING_STATUS': return { unlocked: Boolean(unlockedKey) };
-      case 'KEYRING_IMPORT': {
-        const vault = await importKey(message.privateKey, message.passphrase);
-        return { vault, address: vault.address };
+      case 'KEYRING_STATUS':
+        return { unlocked: Boolean(session), addresses: session ? [...session.keys.keys()] : [] };
+      case 'KEYRING_LOCK':
+        session = null;
+        return { locked: true };
+
+      // Stateless: return words and forget them. The popup carries the phrase through
+      // backup + confirm; only the final {mnemonic, passphrase} comes back here to seal.
+      case 'GENERATE_MNEMONIC':
+        return { mnemonic: generateSeedPhrase(message.wordCount === 24 ? 24 : 12) };
+
+      case 'VAULT_CREATE': {
+        const mnemonic = assertValidMnemonic(String(message.mnemonic));
+        const secret: VaultSecret = { mnemonic, hdIndices: [0], importedKeys: [] };
+        const sealed = await sealVault(secret, String(message.passphrase));
+        open(secret, sealed.key, sealed.salt);
+        return { vault: sealed.vault, accounts: descriptorsOf(secret), activeAddress: mnemonicAddress(mnemonic, 0) };
       }
-      case 'KEYRING_UNLOCK': return { address: await unlock(message.vault as EncryptedVault, message.passphrase) };
-      case 'KEYRING_LOCK': unlockedKey = null; return { locked: true };
-      case 'SIGN_TRANSACTION': return { raw: await signTransaction(privateKey(), reviveTransaction(message.transaction)) };
-      case 'SIGN_MESSAGE': {
-        const raw = message.data as Hex;
-        return { signature: await signPersonalMessage(privateKey(), raw) };
+      case 'VAULT_CREATE_FROM_KEY': {
+        const privateKey = normalizePrivateKey(String(message.privateKey));
+        const secret: VaultSecret = { mnemonic: null, hdIndices: [], importedKeys: [privateKey] };
+        const sealed = await sealVault(secret, String(message.passphrase));
+        open(secret, sealed.key, sealed.salt);
+        return { vault: sealed.vault, accounts: descriptorsOf(secret), activeAddress: keyAddress(privateKey) };
       }
-      case 'SIGN_TYPED_DATA': return { signature: await signTypedData(privateKey(), message.typedData) };
-      default: throw new Error(`Unknown keyring request: ${message.type}`);
+      case 'VAULT_UNLOCK': {
+        const opened = await openVault(message.vault as StoredVault, String(message.passphrase));
+        open(opened.secret, opened.key, opened.salt);
+        return { vault: opened.vault, accounts: descriptorsOf(opened.secret), migrated: opened.migrated };
+      }
+
+      case 'ACCOUNT_ADD': {
+        const current = requireSession();
+        if (!current.secret.mnemonic) throw new Error('This wallet has no Secret Recovery Phrase. Import an account by private key instead.');
+        const nextIndex = current.secret.hdIndices.length ? Math.max(...current.secret.hdIndices) + 1 : 0;
+        const secret: VaultSecret = { ...current.secret, hdIndices: [...current.secret.hdIndices, nextIndex] };
+        const vault = await reseal(secret);
+        return { vault, accounts: descriptorsOf(secret), activeAddress: mnemonicAddress(secret.mnemonic!, nextIndex) };
+      }
+      case 'ACCOUNT_IMPORT_KEY': {
+        const current = requireSession();
+        const privateKey = normalizePrivateKey(String(message.privateKey));
+        if (current.keys.has(keyAddress(privateKey).toLowerCase())) throw new Error('That account is already in your wallet');
+        const secret: VaultSecret = { ...current.secret, importedKeys: [...current.secret.importedKeys, privateKey] };
+        const vault = await reseal(secret);
+        return { vault, accounts: descriptorsOf(secret), activeAddress: keyAddress(privateKey) };
+      }
+      case 'ACCOUNT_REMOVE': {
+        const current = requireSession();
+        const target = String(message.address).toLowerCase();
+        const descriptors = descriptorsOf(current.secret);
+        if (descriptors.length <= 1) throw new Error('Keep at least one account');
+        const found = descriptors.find((descriptor) => descriptor.address.toLowerCase() === target);
+        if (!found) throw new Error('Unknown account');
+        const secret: VaultSecret = found.type === 'hd'
+          ? { ...current.secret, hdIndices: current.secret.hdIndices.filter((index) => mnemonicAddress(current.secret.mnemonic!, index).toLowerCase() !== target) }
+          : { ...current.secret, importedKeys: current.secret.importedKeys.filter((key) => keyAddress(key).toLowerCase() !== target) };
+        const vault = await reseal(secret);
+        return { vault, accounts: descriptorsOf(secret) };
+      }
+
+      // Reveal re-authenticates against the passed vault; it does not rely on session state.
+      case 'REVEAL_SEED': {
+        const opened = await openVault(message.vault as StoredVault, String(message.passphrase));
+        if (!opened.secret.mnemonic) throw new Error('This wallet has no Secret Recovery Phrase');
+        return { mnemonic: opened.secret.mnemonic };
+      }
+      case 'REVEAL_PRIVATE_KEY': {
+        const opened = await openVault(message.vault as StoredVault, String(message.passphrase));
+        const privateKey = resolveAccounts(opened.secret).keys.get(String(message.address).toLowerCase());
+        if (!privateKey) throw new Error('Unknown account');
+        return { privateKey };
+      }
+
+      case 'SIGN_TRANSACTION':
+        return { raw: await signTransaction(signingKey(message.address), reviveTransaction(message.transaction)) };
+      case 'SIGN_MESSAGE':
+        return { signature: await signPersonalMessage(signingKey(message.address), message.data as Hex) };
+      case 'SIGN_TYPED_DATA':
+        return { signature: await signTypedData(signingKey(message.address), message.typedData) };
+
+      default:
+        throw new Error(`Unknown keyring request: ${message.type}`);
     }
   })().then((result) => sendResponse({ result })).catch((error: unknown) => {
     sendResponse({ error: error instanceof Error ? error.message : String(error) });

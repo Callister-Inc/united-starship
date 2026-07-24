@@ -20,8 +20,9 @@ export const PALETTE = {
   groove: '#2A3342',  // brain groove / outline
   hazard: '#FFC400',  // hazard amber accent
   hazardLo: '#D89A00',
-  handle: '#3A4553',  // handle core
-  handleLo: '#2A323D',
+  handle: '#8A5A2B',  // wooden handle core (matches the 3D mascot's wood: 0x8a5a2b)
+  handleHi: '#A06E38', // sunlit grain highlight
+  handleLo: '#6A4320', // handle shadow / grain (matches the mascot's woodLo: 0x6a4320)
 };
 
 const N = 32;
@@ -30,9 +31,11 @@ function buildGrid() {
   const grid = Array.from({ length: N }, () => Array(N).fill(null));
   const set = (x, y, c) => { if (x >= 0 && x < N && y >= 0 && y < N && c) grid[y][x] = c; };
 
-  // hammer handle (drawn first, brain overlaps on top)
+  // hammer handle (drawn first, brain overlaps on top). Cylindrical wood shading:
+  // shadow on both edges, a sunlit grain highlight just inside the left edge.
+  const handleShade = { 14: PALETTE.handleLo, 15: PALETTE.handleHi, 16: PALETTE.handle, 17: PALETTE.handleLo };
   for (let y = 15; y <= 28; y++) for (let x = 14; x <= 17; x++) {
-    set(x, y, (x === 14 || x === 17) ? PALETTE.handleLo : PALETTE.handle);
+    set(x, y, handleShade[x]);
   }
   for (const by of [18, 19, 23, 24]) for (let x = 14; x <= 17; x++) set(x, by, (x === 17 ? PALETTE.hazardLo : PALETTE.hazard));
   set(14, 28, null); set(17, 28, null);

@@ -105,18 +105,23 @@ function initMascot(): void {
   const marked = canvas as HTMLCanvasElement & { __mounted?: boolean };
   if (marked.__mounted) return;
 
+  // Compact mode (the small popup / lock hero): cap DPR and framerate so the scene stays
+  // snappy in the popup, and pull the camera in a touch for a tighter frame. Full mode
+  // (the roomy onboarding hero) keeps the higher quality.
+  const compact = hero.dataset.mascot === 'compact';
+
   let renderer: THREE.WebGLRenderer;
   try {
-    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'low-power' });
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: !compact, alpha: true, powerPreference: 'low-power' });
   } catch {
     return; // no WebGL -> leave the static-logo fallback in place
   }
   marked.__mounted = true;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, compact ? 1.25 : 2));
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 100);
-  camera.position.set(0, 0.6, 15.5);
+  camera.position.set(0, 0.6, compact ? 13.5 : 15.5);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.03).texture;
@@ -146,16 +151,20 @@ function initMascot(): void {
   let targetYaw = 0, targetPitch = 0, yaw = 0, pitch = 0;
   let lastMove = -10;
   const clock = new THREE.Clock();
+  // Track the pointer anywhere within the surface (the whole popup / onboarding page),
+  // orienting the mascot toward the cursor relative to the hero's centre - so it follows
+  // you even while you move over the wallet controls below it, not just over the canvas.
   const onPointer = (e: PointerEvent) => {
     const r = hero.getBoundingClientRect();
-    const nx = ((e.clientX - r.left) / r.width) * 2 - 1;
-    const ny = ((e.clientY - r.top) / r.height) * 2 - 1;
-    targetYaw = THREE.MathUtils.clamp(nx, -1, 1) * 0.7;
-    targetPitch = THREE.MathUtils.clamp(ny, -1, 1) * 0.4;
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const nx = (e.clientX - cx) / (Math.max(window.innerWidth, r.width) / 2);
+    const ny = (e.clientY - cy) / (Math.max(window.innerHeight, r.height) / 2);
+    targetYaw = THREE.MathUtils.clamp(nx, -1.4, 1.4) * 0.7;
+    targetPitch = THREE.MathUtils.clamp(ny, -1.4, 1.4) * 0.4;
     lastMove = clock.getElapsedTime();
   };
-  hero.addEventListener('pointermove', onPointer);
-  hero.addEventListener('pointerleave', () => { lastMove = -10; });
+  window.addEventListener('pointermove', onPointer, { passive: true });
+  window.addEventListener('pointerleave', () => { lastMove = -10; });
 
   function resize(): void {
     const w = hero!.clientWidth, h = hero!.clientHeight;
@@ -168,8 +177,13 @@ function initMascot(): void {
   resize();
 
   let ready = false;
+  let lastFrame = -1;
+  const minFrameGap = compact ? 1 / 32 : 0; // cap the popup to ~32fps; onboarding runs free
   function tick(): void {
+    requestAnimationFrame(tick);
     const t = clock.getElapsedTime();
+    if (minFrameGap && t - lastFrame < minFrameGap) return;
+    lastFrame = t;
     const idle = t - lastMove > 1.1;
     let tYaw = targetYaw, tPitch = targetPitch;
     if (idle) { tYaw = t * 0.5; tPitch = Math.sin(t * 0.7) * 0.14; } // rotate when untouched
@@ -185,7 +199,6 @@ function initMascot(): void {
 
     renderer.render(scene, camera);
     if (!ready) { ready = true; hero!.classList.add('webgl-ready'); }
-    requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);
 }

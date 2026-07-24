@@ -20,22 +20,22 @@ All of the extension's data is stored locally in chrome.storage.local on your de
 None of it is sent to the developer or to any third party.
 The data consists of:
 
-- Your encrypted private-key vault (the single test key you import).
+- Your encrypted vault (the HD wallet's Secret Recovery Phrase and any private keys you import).
 - Your configured networks (name, RPC URL, chain ID, native symbol).
 - Any ERC-20 tokens you add (address, symbol, decimals, name).
 - Your per-site connection permissions (which origins you connected and the account you shared with them).
 
-Of these, only the private-key vault is encrypted.
-Your networks, tokens, and site permissions are stored as ordinary local data.
+Of these, only the vault is encrypted.
+Your public account metadata (account names, addresses, and which account is active), networks, tokens, and site permissions are stored as ordinary local data.
 All of it remains on your device.
 
-## How your key is protected
+## How your keys are protected
 
-You import exactly one raw private key.
-It is encrypted with AES-256-GCM, using a key derived by PBKDF2-SHA-256 with 310,000 iterations from a passphrase you choose (minimum 8 characters).
+You either create a new BIP-39 HD wallet - a 12- or 24-word Secret Recovery Phrase you back up once - or import an existing wallet by Secret Recovery Phrase, and you can also import standalone accounts by private key.
+The Secret Recovery Phrase and any imported private keys are held in one vault encrypted with AES-256-GCM, using a key derived by PBKDF2-SHA-256 with 310,000 iterations from a passphrase you choose (minimum 8 characters).
 The encrypted vault is written only to chrome.storage.local on your device and is never transmitted anywhere.
-The decrypted private key exists only in the ephemeral memory of an offscreen document while the wallet is unlocked; it is never held by the service worker and is lost when the browser session ends.
-There is no mnemonic, HD wallet, hardware wallet, cloud sync, or account recovery.
+The decrypted seed and private keys exist only in the ephemeral memory of an offscreen document while the wallet is unlocked; they are never held by the service worker and are lost when the browser session ends.
+Your own Secret Recovery Phrase restores your accounts; there is no hardware wallet, no cloud sync, and no developer-run cloud recovery service, so if you lose both your passphrase and your Secret Recovery Phrase, no one can recover the wallet for you.
 
 ## Network activity
 

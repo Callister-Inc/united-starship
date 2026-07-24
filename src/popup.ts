@@ -1,5 +1,8 @@
-import type { NetworkConfig, SitePermission, TokenConfig } from './shared';
+import type { AccountMeta, NetworkConfig, SitePermission, TokenConfig } from './shared';
 import { shortAddress } from './shared';
+import { NETWORK_CATALOG, TOKEN_CATALOG, catalogTokensForChain, type CatalogNetwork } from './catalog';
+
+type Hex = `0x${string}`;
 
 type UiState = {
   networks: NetworkConfig[];
@@ -7,18 +10,38 @@ type UiState = {
   activeNetwork: NetworkConfig;
   tokens: TokenConfig[];
   permissions: SitePermission[];
-  keyring: { exists: boolean; unlocked: boolean; address: `0x${string}` | null };
-  nativeBalance: { raw: `0x${string}`; formatted: string } | null;
-  tokenBalances: Record<string, { raw?: `0x${string}`; formatted?: string; error?: string }>;
+  keyring: {
+    exists: boolean;
+    unlocked: boolean;
+    accounts: AccountMeta[];
+    active: AccountMeta | null;
+    activeAccountId: string | null;
+    address: Hex | null;
+    hasSeed: boolean;
+  };
+  nativeBalance: { raw: Hex; formatted: string } | null;
+  tokenBalances: Record<string, { raw?: Hex; formatted?: string; error?: string }>;
+  accountBalances: Record<string, { raw: Hex; formatted: string } | null>;
 };
 
 const app = document.querySelector<HTMLElement>('#app')!;
 let state: UiState | null = null;
-let activeTab: 'wallet' | 'networks' | 'tokens' | 'sites' = 'wallet';
+
+// view routing
+let view: 'main' | 'create' | 'import' | 'reveal-seed' | 'reveal-key' = 'main';
+let tab: 'tokens' | 'sites' = 'tokens';
+let menu: 'none' | 'account' | 'network' = 'none';
 let feedback = '';
 let feedbackError = false;
 
+// create-wallet flow (the seed is held only in this popup's memory until the final commit)
+type CreateFlow = { step: 1 | 2 | 3; wordCount: 12 | 24; passphrase: string; mnemonic: string; saved: boolean; quiz: number[] };
+let create: CreateFlow | null = null;
+let importTab: 'seed' | 'key' = 'seed';
+let reveal: { kind: 'seed' | 'key'; accountId?: string; secret?: string } | null = null;
+
 const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]!);
+const fmtBalance = (value?: string) => value === undefined ? '' : Number(value).toLocaleString(undefined, { maximumFractionDigits: 6 });
 
 async function call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   const response = await chrome.runtime.sendMessage({ target: 'BACKGROUND', type: 'UI_REQUEST', method, params }) as {
@@ -40,185 +63,544 @@ async function refresh(message = '') {
     state = await call<UiState>('GET_STATE');
     render();
   } catch (error) {
-    app.innerHTML = `${brandLockup}<h1 class="center">Something went wrong</h1><div class="error">${escapeHtml(error instanceof Error ? error.message : error)}</div><button id="retry">Retry</button>`;
+    app.innerHTML = `<h1 class="center">Something went wrong</h1><div class="error">${escapeHtml(error instanceof Error ? error.message : error)}</div><button id="retry">Retry</button>`;
     document.querySelector('#retry')?.addEventListener('click', () => void refresh());
   }
 }
 
-const brandLockup = `
-  <div class="brand-lockup">
-    <img src="icons/icon-128.png" alt="UnSafe Wallet" />
-    <div class="wm"><span>Un</span>Safe Wallet</div>
-  </div>`;
+// --- small view helpers --------------------------------------------------
 
-function lockedView(current: UiState): string {
-  if (!current.keyring.exists) {
-    return `
-      ${brandLockup}
-      <h1 class="center">Import a test key</h1>
-      <p class="muted center">Bring a throwaway private key. It is encrypted on this device with AES-256-GCM (PBKDF2, 310k rounds); the decrypted key lives only in an offscreen document's memory and is never transmitted.</p>
-      <form id="import-form" class="stack card">
-        <label>Test private key<input name="privateKey" type="password" autocomplete="off" required placeholder="0x… (an Anvil/Foundry test key)" /></label>
-        <label>Passphrase <span class="dim">min 8 characters</span><input name="passphrase" type="password" minlength="8" required autocomplete="new-password" placeholder="Encrypts the key on this device" /></label>
-        <button>Import and unlock</button>
-      </form>
-      <p class="muted dim center">No seed phrase, no recovery, no cloud sync. One key, this browser only.</p>`;
-  }
-  return `
-    ${brandLockup}
-    <h1 class="center">Welcome back</h1>
-    <p class="address center">${escapeHtml(current.keyring.address)}</p>
-    <form id="unlock-form" class="stack card">
-      <label>Passphrase<input name="passphrase" type="password" required autofocus autocomplete="current-password" placeholder="Unlock your test key" /></label>
-      <button>Unlock</button>
-    </form>`;
+let identSeq = 0;
+function identicon(address: string, size = 26): string {
+  const h = [...address.toLowerCase()].reduce((acc, char) => (acc * 33 + char.charCodeAt(0)) >>> 0, 5381);
+  const id = `id${h.toString(36)}${identSeq++}`;
+  const hue = h % 360;
+  const x = (h >> 3) % size;
+  const y = (h >> 9) % size;
+  return `<svg class="ident" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true">
+    <defs><clipPath id="${id}"><circle cx="${size / 2}" cy="${size / 2}" r="${size / 2}"/></clipPath></defs>
+    <g clip-path="url(#${id})">
+      <rect width="${size}" height="${size}" fill="hsl(${hue} 58% 42%)"/>
+      <circle cx="${x}" cy="${y}" r="${size * 0.55}" fill="hsl(${(hue + 80) % 360} 68% 55%)"/>
+      <rect x="${size - x - 4}" y="${size - y}" width="${size}" height="${size * 0.5}" fill="hsl(${(hue + 200) % 360} 62% 38%)" transform="rotate(18 ${size / 2} ${size / 2})"/>
+    </g>
+  </svg>`;
 }
 
-function walletView(current: UiState): string {
-  const bal = current.nativeBalance;
-  const balanceHtml = bal
-    ? `<div class="balance">${Number(bal.formatted).toLocaleString(undefined, { maximumFractionDigits: 6 })}<span class="sym">${escapeHtml(current.activeNetwork.symbol)}</span></div>`
-    : `<div class="balance rpc-down">RPC unavailable</div>`;
-  return `
-    <div class="card">
-      <div class="row between">
-        <span class="pill net">${escapeHtml(current.activeNetwork.name)}</span>
-        <span class="pill mono">${escapeHtml(current.activeNetwork.chainId)}</span>
-      </div>
-      <p class="address" style="margin:10px 0 0">${escapeHtml(current.keyring.address)}</p>
-      ${balanceHtml}
-      <p class="muted">Read live from <span class="address">${escapeHtml(current.activeNetwork.rpcUrl)}</span>. No hosted balance API.</p>
-    </div>
-    <div class="card">
-      <strong>Fork-first passthrough</strong>
-      <p class="muted">Every JSON-RPC method, including anvil_*, hardhat_*, tenderly_*, and evm_*, is forwarded verbatim to this endpoint.</p>
-    </div>
-    <button id="refresh" class="secondary">Refresh RPC balances</button>`;
+function networkIcon(network: { name: string; logo?: string }, size = 22): string {
+  if (network.logo) return `<img class="netlogo" style="width:${size}px;height:${size}px" src="${escapeHtml(network.logo)}" alt="" />`;
+  const letter = escapeHtml((network.name || '?').trim().charAt(0).toUpperCase());
+  return `<span class="netlogo glyph" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.5)}px">${letter}</span>`;
 }
 
-function networksView(current: UiState): string {
-  return `
-    <h2>Configured networks</h2>
-    ${current.networks.map((network) => `
-      <div class="card">
-        <div class="row between"><strong>${escapeHtml(network.name)}</strong><span class="pill mono">${escapeHtml(network.chainId)}</span></div>
-        <p class="address" style="margin:8px 0 12px">${escapeHtml(network.rpcUrl)}</p>
-        <div class="row">
-          <button class="small ${network.id === current.activeNetworkId ? 'secondary' : ''}" data-switch-network="${escapeHtml(network.id)}" ${network.id === current.activeNetworkId ? 'disabled' : ''}>${network.id === current.activeNetworkId ? 'Active' : 'Switch'}</button>
-          <button class="small danger" data-remove-network="${escapeHtml(network.id)}">Remove</button>
-        </div>
-      </div>`).join('')}
-    <h2>Add any network</h2>
-    <form id="network-form" class="stack card">
-      <input name="name" required placeholder="Fork name" />
-      <input name="chainId" required placeholder="Chain ID, e.g. 1 or 0x1 (duplicates allowed)" />
-      <input name="rpcUrl" type="url" required placeholder="https://…/rpc  or  http://127.0.0.1:8545" />
-      <input name="symbol" placeholder="Native symbol" value="ETH" />
-      <button>Add network</button>
-    </form>
-    <p class="muted dim">No network allowlist. Any chain ID, any RPC host.</p>`;
+function tokenIcon(token: { symbol: string; logo?: string }, size = 30): string {
+  if (token.logo) return `<img class="netlogo" style="width:${size}px;height:${size}px" src="${escapeHtml(token.logo)}" alt="" />`;
+  const letter = escapeHtml((token.symbol || '?').trim().charAt(0).toUpperCase());
+  return `<span class="netlogo glyph" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.42)}px">${letter}</span>`;
 }
 
-function tokensView(current: UiState): string {
-  const tokens = current.tokens.filter((token) => token.networkId === current.activeNetworkId);
-  return `
-    <h2>Tokens on ${escapeHtml(current.activeNetwork.name)}</h2>
-    ${tokens.length ? tokens.map((token) => {
-      const balance = current.tokenBalances[token.id];
-      return `<div class="card"><div class="row between"><strong>${escapeHtml(token.symbol)}</strong><button class="small danger" data-remove-token="${escapeHtml(token.id)}">Remove</button></div><p class="address">${escapeHtml(token.address)}</p><p>${balance?.formatted ? `${escapeHtml(balance.formatted)} ${escapeHtml(token.symbol)}` : `<span class="muted">${escapeHtml(balance?.error ?? 'No balance')}</span>`}</p></div>`;
-    }).join('') : '<p class="muted">No watched tokens on this network.</p>'}
-    <h2>Add any ERC-20</h2>
-    <form id="token-form" class="stack card">
-      <input name="address" required pattern="0x[0-9a-fA-F]{40}" placeholder="Token contract address" />
-      <input name="symbol" placeholder="Symbol (auto-probed if blank)" />
-      <input name="decimals" type="number" min="0" max="255" placeholder="Decimals (auto-probed if blank)" />
-      <button>Add token</button>
-    </form>
-    <p class="muted dim">No token allowlist. Metadata and balances are read from the active RPC.</p>`;
-}
-
-function sitesView(current: UiState): string {
-  return `
-    <h2>Connected sites</h2>
-    ${current.permissions.length ? current.permissions.map((permission) => `<div class="card"><div class="row between"><div><strong>${escapeHtml(permission.origin)}</strong><p class="address">${escapeHtml(shortAddress(permission.account))}</p></div><button class="small danger" data-revoke="${escapeHtml(permission.origin)}">Revoke</button></div></div>`).join('') : '<p class="muted">No sites are connected.</p>'}
-    <p class="muted">Sites only see the active test account after an explicit connection approval.</p>`;
+function wordmark(): string {
+  return `<div class="pop-wm"><span>Un</span>Safe Wallet</div>`;
 }
 
 function feedbackHtml(): string {
-  return feedback ? `<div class="app-enter ${feedbackError ? 'error' : 'success'}">${escapeHtml(feedback)}</div>` : '';
+  return feedback ? `<div class="${feedbackError ? 'error' : 'success'}">${escapeHtml(feedback)}</div>` : '';
 }
+
+// --- welcome / lock (no wallet or locked) --------------------------------
+
+function welcomeView(): string {
+  return `
+    ${wordmark()}
+    <p class="muted center" style="max-width:300px;margin:2px auto 4px">A full HD wallet - seed phrase, multiple accounts, import by seed or key - built guardrail-free for local and forked chains.</p>
+    <div class="stack" style="margin-top:14px">
+      <button id="go-create">Create a new wallet</button>
+      <button id="go-import" class="secondary">Import an existing wallet</button>
+    </div>
+    <p class="muted dim center" style="margin-top:14px">Everything is encrypted on this device with AES-256-GCM (PBKDF2, 310k rounds). No cloud, no recovery service, no analytics.</p>`;
+}
+
+function lockedView(current: UiState): string {
+  const active = current.keyring.active;
+  return `
+    ${wordmark()}
+    <h1 class="center" style="margin-top:8px">Welcome back</h1>
+    ${active ? `<p class="address center">${escapeHtml(active.name)} · ${escapeHtml(shortAddress(active.address))}</p>` : ''}
+    <form id="unlock-form" class="stack card">
+      <label>Passphrase<input name="passphrase" type="password" required autofocus autocomplete="current-password" placeholder="Unlock your wallet" /></label>
+      <button>Unlock</button>
+    </form>
+    <button id="reset-wallet" class="danger" style="margin-top:10px">Reset wallet</button>
+    <p class="muted dim center" style="margin-top:8px">Reset erases the encrypted vault on this device. There is no passphrase recovery - only do this with test keys.</p>`;
+}
+
+// --- create-wallet flow --------------------------------------------------
+
+function createView(flow: CreateFlow): string {
+  if (flow.step === 1) {
+    return `
+      ${wordmark()}
+      <h1 class="center" style="margin-top:8px">Create a new wallet</h1>
+      <form id="create-form" class="stack card">
+        <label>Recovery phrase length
+          <select name="wordCount">
+            <option value="12" ${flow.wordCount === 12 ? 'selected' : ''}>12 words (default)</option>
+            <option value="24" ${flow.wordCount === 24 ? 'selected' : ''}>24 words</option>
+          </select>
+        </label>
+        <label>Passphrase <span class="dim">min 8 characters</span><input name="passphrase" type="password" minlength="8" required autocomplete="new-password" placeholder="Encrypts the wallet on this device" /></label>
+        <label>Confirm passphrase<input name="confirm" type="password" minlength="8" required autocomplete="new-password" placeholder="Re-enter the passphrase" /></label>
+        <button>Generate Secret Recovery Phrase</button>
+      </form>
+      <p class="muted dim center">The passphrase is never stored. Lose it and the only way back in is your Secret Recovery Phrase.</p>`;
+  }
+  if (flow.step === 2) {
+    const words = flow.mnemonic.split(' ');
+    return `
+      <h1 class="center">Back up your Secret Recovery Phrase</h1>
+      <p class="muted center" style="max-width:320px;margin:0 auto 6px">These ${words.length} words restore this wallet on any device. Write them down in order and keep them offline. Anyone with them controls the accounts.</p>
+      <div class="seed-grid ${flow.saved ? '' : 'blurred'}" id="seed-grid">
+        ${words.map((word, i) => `<div class="seed-word"><span class="n">${i + 1}</span>${escapeHtml(word)}</div>`).join('')}
+      </div>
+      ${flow.saved ? '' : '<button id="seed-reveal" class="secondary" style="margin-top:10px">Tap to reveal</button>'}
+      <button id="seed-copy" class="secondary small" style="margin-top:10px;width:auto">Copy phrase</button>
+      <label class="checkline" style="margin-top:14px"><input type="checkbox" id="seed-saved" ${flow.saved ? 'checked' : ''}/> I have saved my Secret Recovery Phrase somewhere safe.</label>
+      <button id="seed-continue" ${flow.saved ? '' : 'disabled'} style="margin-top:12px">Continue</button>
+      <button id="seed-back" class="secondary" style="margin-top:8px">Back</button>`;
+  }
+  const words = flow.mnemonic.split(' ');
+  return `
+    <h1 class="center">Confirm your phrase</h1>
+    <p class="muted center" style="max-width:320px;margin:0 auto 8px">Fill in these words to confirm you saved the phrase.</p>
+    <form id="confirm-form" class="stack card">
+      ${flow.quiz.map((index) => `<label>Word #${index + 1}<input name="w${index}" autocomplete="off" autocapitalize="off" spellcheck="false" required placeholder="Word ${index + 1}" /></label>`).join('')}
+      <button>Confirm and create wallet</button>
+    </form>
+    <button id="confirm-back" class="secondary">Back</button>
+    <p class="dim muted center">Hint: words ${words.length === 24 ? '1-24' : '1-12'} in the order shown.</p>`;
+}
+
+// --- import flow ---------------------------------------------------------
+
+function importView(current: UiState): string {
+  // Adding an account to an unlocked wallet takes only a private key (no new passphrase,
+  // and no seed-restore path, which would overwrite the existing vault). A fresh install
+  // (no wallet yet) can restore from a seed or import a key, and sets the passphrase.
+  if (current.keyring.exists) {
+    return `
+      ${wordmark()}
+      <h1 class="center" style="margin-top:8px">Import an account</h1>
+      <form id="import-key-form" class="stack card">
+        <label>Private key<input name="privateKey" type="password" autocomplete="off" required placeholder="0x… (an Anvil/Foundry test key)" /></label>
+        <button>Import account</button>
+      </form>
+      <p class="muted dim center">Adds a single standalone account to your unlocked wallet, MetaMask-style.</p>
+      <button id="import-back" class="secondary" style="margin-top:10px">Back</button>`;
+  }
+  return `
+    ${wordmark()}
+    <h1 class="center" style="margin-top:8px">Import a wallet</h1>
+    <nav class="tabs two">
+      <button data-import-tab="seed" class="${importTab === 'seed' ? 'active' : ''}">Secret Recovery Phrase</button>
+      <button data-import-tab="key" class="${importTab === 'key' ? 'active' : ''}">Private key</button>
+    </nav>
+    ${importTab === 'seed' ? `
+      <form id="import-seed-form" class="stack card">
+        <label>Secret Recovery Phrase <span class="dim">12 or 24 words</span>
+          <textarea name="mnemonic" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Enter your phrase, words separated by spaces"></textarea>
+        </label>
+        <label>Passphrase <span class="dim">min 8 characters</span><input name="passphrase" type="password" minlength="8" required autocomplete="new-password" placeholder="Encrypts the wallet on this device" /></label>
+        <button>Restore wallet</button>
+      </form>
+      <p class="muted dim center">Restores your HD accounts. The phrase is validated (BIP-39 checksum) before anything is saved.</p>` : `
+      <form id="import-key-form" class="stack card">
+        <label>Private key<input name="privateKey" type="password" autocomplete="off" required placeholder="0x… (an Anvil/Foundry test key)" /></label>
+        <label>Passphrase <span class="dim">min 8 characters</span><input name="passphrase" type="password" minlength="8" required autocomplete="new-password" placeholder="Encrypts the wallet on this device" /></label>
+        <button>Import account</button>
+      </form>
+      <p class="muted dim center">Imports a single standalone account, MetaMask-style. The Anvil/Foundry test-key path.</p>`}
+    <button id="import-back" class="secondary" style="margin-top:10px">Back</button>`;
+}
+
+// --- reveal (seed / private key) -----------------------------------------
+
+function revealView(current: UiState): string {
+  if (!reveal) return '';
+  const account = reveal.accountId ? current.keyring.accounts.find((a) => a.id === reveal!.accountId) : null;
+  const title = reveal.kind === 'seed' ? 'Reveal Secret Recovery Phrase' : `Show private key`;
+  if (reveal.secret) {
+    const body = reveal.kind === 'seed'
+      ? `<div class="seed-grid">${reveal.secret.split(' ').map((w, i) => `<div class="seed-word"><span class="n">${i + 1}</span>${escapeHtml(w)}</div>`).join('')}</div>`
+      : `<div class="card"><p class="address" style="word-break:break-all">${escapeHtml(reveal.secret)}</p></div>`;
+    return `
+      <h1 class="center">${escapeHtml(title)}</h1>
+      ${account ? `<p class="muted center">${escapeHtml(account.name)} · ${escapeHtml(shortAddress(account.address))}</p>` : ''}
+      <div class="error" style="margin-top:8px">Never share this. Anyone who has it controls ${reveal.kind === 'seed' ? 'every account in this wallet' : 'this account'}.</div>
+      ${body}
+      <button id="reveal-copy" class="secondary small" style="width:auto;margin-top:10px">Copy</button>
+      <button id="reveal-done" style="margin-top:12px">Done</button>`;
+  }
+  return `
+    <h1 class="center">${escapeHtml(title)}</h1>
+    ${account ? `<p class="muted center">${escapeHtml(account.name)} · ${escapeHtml(shortAddress(account.address))}</p>` : ''}
+    <p class="muted center" style="max-width:320px;margin:0 auto 6px">Confirm your passphrase to ${reveal.kind === 'seed' ? 'reveal the recovery phrase' : 'show this account\'s private key'}.</p>
+    <form id="reveal-form" class="stack card">
+      <label>Passphrase<input name="passphrase" type="password" required autofocus autocomplete="current-password" placeholder="Your wallet passphrase" /></label>
+      <button>Reveal</button>
+    </form>
+    <button id="reveal-cancel" class="secondary">Cancel</button>`;
+}
+
+// --- account switcher ----------------------------------------------------
+
+function accountMenuView(current: UiState): string {
+  const rows = current.keyring.accounts.map((account) => {
+    const balance = current.accountBalances[account.id];
+    const isActive = account.id === current.keyring.activeAccountId;
+    return `
+      <div class="acct-row ${isActive ? 'active' : ''}">
+        <button class="acct-pick" data-switch-account="${escapeHtml(account.id)}">
+          ${identicon(account.address)}
+          <span class="acct-meta">
+            <span class="acct-name">${escapeHtml(account.name)} ${account.type === 'imported' ? '<span class="tag">Imported</span>' : ''}</span>
+            <span class="address">${escapeHtml(shortAddress(account.address))}</span>
+          </span>
+          <span class="acct-bal">${balance ? `${fmtBalance(balance.formatted)} ${escapeHtml(current.activeNetwork.symbol)}` : '<span class="dim">—</span>'}${isActive ? '<span class="check">✓</span>' : ''}</span>
+        </button>
+        <div class="acct-actions">
+          <button class="small secondary" data-rename-account="${escapeHtml(account.id)}">Rename</button>
+          <button class="small secondary" data-show-key="${escapeHtml(account.id)}">Show private key</button>
+          ${current.keyring.accounts.length > 1 ? `<button class="small danger" data-remove-account="${escapeHtml(account.id)}">Remove</button>` : ''}
+        </div>
+      </div>`;
+  }).join('');
+  return `
+    <div class="menu-head"><button class="icon-btn" id="menu-close" aria-label="Back">‹</button><strong>Accounts</strong><span class="spacer"></span><button class="small secondary" id="lock">Lock</button></div>
+    ${feedbackHtml()}
+    <div class="acct-list">${rows}</div>
+    <div class="stack" style="margin-top:12px">
+      ${current.keyring.hasSeed ? '<button id="add-account">Add account</button>' : ''}
+      <button id="import-account" class="secondary">Import account by private key</button>
+      ${current.keyring.hasSeed ? '<button id="reveal-seed-btn" class="secondary">Reveal Secret Recovery Phrase</button>' : ''}
+    </div>`;
+}
+
+// --- network switcher ----------------------------------------------------
+
+function networkMenuView(current: UiState): string {
+  const configured = current.networks.map((network) => {
+    const isActive = network.id === current.activeNetworkId;
+    return `
+      <div class="net-row ${isActive ? 'active' : ''}">
+        <button class="net-pick" data-switch-network="${escapeHtml(network.id)}">
+          ${networkIcon(network)}
+          <span class="net-meta"><span class="net-name">${escapeHtml(network.name)}</span><span class="address">chain ${escapeHtml(network.chainId)}</span></span>
+          ${isActive ? '<span class="check">✓</span>' : ''}
+        </button>
+        <button class="small danger" data-remove-network="${escapeHtml(network.id)}">Remove</button>
+      </div>`;
+  }).join('');
+  const configuredChainIds = new Set(current.networks.map((n) => `${n.chainId}|${n.rpcUrl}`));
+  const suggestions = NETWORK_CATALOG.filter((n) => !configuredChainIds.has(`${n.chainId}|${n.rpcUrl}`));
+  const catalog = suggestions.map((network) => `
+    <button class="net-pick catalog" data-add-network="${escapeHtml(network.key)}">
+      ${networkIcon(network)}
+      <span class="net-meta"><span class="net-name">${escapeHtml(network.name)}${network.testnet ? ' <span class="tag">testnet</span>' : ''}</span><span class="address">chain ${escapeHtml(network.chainId)} · ${escapeHtml(network.symbol)}</span></span>
+      <span class="add">＋</span>
+    </button>`).join('');
+  return `
+    <div class="menu-head"><button class="icon-btn" id="menu-close" aria-label="Back">‹</button><strong>Networks</strong></div>
+    ${feedbackHtml()}
+    <h2>Your networks</h2>
+    <div class="net-list">${configured}</div>
+    ${catalog ? `<h2>Common networks</h2><div class="net-list">${catalog}</div>` : ''}
+    <h2>Add a custom network or fork</h2>
+    <form id="network-form" class="stack card">
+      <input name="name" required placeholder="Name, e.g. blAIcos fork" />
+      <input name="chainId" required placeholder="Chain ID, e.g. 1 or 0x1 (duplicates allowed)" />
+      <input name="rpcUrl" type="url" required placeholder="https://…/rpc/<fork_id>  or  http://127.0.0.1:8545" />
+      <input name="symbol" placeholder="Native symbol" value="ETH" />
+      <button>Add and switch</button>
+    </form>
+    <p class="muted dim">No network allowlist. Any chain ID, any RPC host - your fork RPC is passed through verbatim.</p>`;
+}
+
+// --- unlocked wallet -----------------------------------------------------
+
+function tokensTab(current: UiState): string {
+  const watched = current.tokens.filter((token) => token.networkId === current.activeNetworkId);
+  const watchedAddrs = new Set(watched.map((t) => t.address.toLowerCase()));
+  const suggestions = catalogTokensForChain(current.activeNetwork.chainId).filter((t) => !watchedAddrs.has(t.address.toLowerCase()));
+  const watchedHtml = watched.length ? watched.map((token) => {
+    const balance = current.tokenBalances[token.id];
+    return `
+      <div class="asset-row">
+        ${tokenIcon(token)}
+        <span class="asset-meta"><span class="asset-sym">${escapeHtml(token.symbol)}</span><span class="address">${escapeHtml(shortAddress(token.address))}</span></span>
+        <span class="asset-bal">${balance?.formatted !== undefined ? `${fmtBalance(balance.formatted)}` : `<span class="dim">${escapeHtml(balance?.error ? 'no balance' : '—')}</span>`}</span>
+        <button class="icon-btn danger" data-remove-token="${escapeHtml(token.id)}" title="Remove">×</button>
+      </div>`;
+  }).join('') : '<p class="muted">No tokens watched on this network yet.</p>';
+  const catalogHtml = suggestions.length ? `
+    <h2>Common tokens</h2>
+    <div class="asset-list">${suggestions.map((token) => `
+      <button class="asset-row add" data-add-token="${escapeHtml(token.key)}">
+        ${tokenIcon(token)}
+        <span class="asset-meta"><span class="asset-sym">${escapeHtml(token.symbol)}</span><span class="address">${escapeHtml(token.name)}</span></span>
+        <span class="add">＋</span>
+      </button>`).join('')}</div>` : '';
+  return `
+    <h2>Tokens</h2>
+    <div class="asset-list">${watchedHtml}</div>
+    ${catalogHtml}
+    <h2>Add a custom token</h2>
+    <form id="token-form" class="stack card">
+      <input name="address" required pattern="0x[0-9a-fA-F]{40}" placeholder="Token contract address" />
+      <div class="row">
+        <input name="symbol" placeholder="Symbol (auto)" />
+        <input name="decimals" type="number" min="0" max="255" placeholder="Decimals (auto)" />
+      </div>
+      <button>Add token</button>
+    </form>
+    <p class="muted dim">Metadata and balances are read from the active RPC, so custom and forked tokens work too.</p>`;
+}
+
+function sitesTab(current: UiState): string {
+  return `
+    <h2>Connected sites</h2>
+    ${current.permissions.length ? current.permissions.map((permission) => `
+      <div class="card"><div class="row between"><div style="min-width:0"><strong>${escapeHtml(permission.origin)}</strong><p class="address">sees ${escapeHtml(shortAddress(permission.account))}</p></div><button class="small danger" data-revoke="${escapeHtml(permission.origin)}">Revoke</button></div></div>`).join('') : '<p class="muted">No sites are connected.</p>'}
+    <p class="muted">Connected sites follow your active account. Switching accounts updates what they see.</p>`;
+}
+
+function walletView(current: UiState): string {
+  const active = current.keyring.active;
+  const bal = current.nativeBalance;
+  return `
+    ${feedbackHtml()}
+    <div class="wallet-bar">
+      <button class="acct-switch" id="open-accounts">
+        ${active ? identicon(active.address, 24) : ''}
+        <span class="acct-switch-meta"><span class="acct-name">${escapeHtml(active?.name ?? 'Account')}</span><span class="address">${escapeHtml(active ? shortAddress(active.address) : '')}</span></span>
+        <span class="caret">▾</span>
+      </button>
+      <button class="net-switch" id="open-networks">${networkIcon(current.activeNetwork, 18)}<span>${escapeHtml(current.activeNetwork.name)}</span><span class="caret">▾</span></button>
+    </div>
+    <div class="card balance-card">
+      <button class="copy-addr" id="copy-address" title="Copy address">${escapeHtml(active ? shortAddress(active.address) : '')} <span class="copy-ico">⧉</span></button>
+      ${bal ? `<div class="balance">${fmtBalance(bal.formatted)}<span class="sym">${escapeHtml(current.activeNetwork.symbol)}</span></div>` : `<div class="balance rpc-down">RPC unavailable</div>`}
+      <p class="muted">Live from <span class="address">${escapeHtml(current.activeNetwork.rpcUrl)}</span> · every cheat RPC (anvil_*, hardhat_*, tenderly_*) is forwarded verbatim.</p>
+    </div>
+    <nav class="tabs two">
+      ${(['tokens', 'sites'] as const).map((name) => `<button data-tab="${name}" class="${tab === name ? 'active' : ''}">${name[0]!.toUpperCase()}${name.slice(1)}</button>`).join('')}
+    </nav>
+    <div class="tab-body">${tab === 'tokens' ? tokensTab(current) : sitesTab(current)}</div>`;
+}
+
+// --- render + bind -------------------------------------------------------
 
 function render() {
+  identSeq = 0;
   if (!state) return;
-  if (!state.keyring.unlocked) {
-    app.innerHTML = `<div class="app-enter">${feedbackHtml()}${lockedView(state)}</div>`;
-    bindLocked();
-    return;
-  }
-  const body = activeTab === 'wallet' ? walletView(state) : activeTab === 'networks' ? networksView(state) : activeTab === 'tokens' ? tokensView(state) : sitesView(state);
-  app.innerHTML = `
-    <div class="brandbar">
-      <img src="icons/icon-48.png" alt="" />
-      <div class="wm"><span>Un</span>Safe Wallet</div>
-      <span class="spacer"></span>
-      <button class="small secondary" id="lock">Lock</button>
-    </div>
-    <nav class="tabs">
-      ${(['wallet', 'networks', 'tokens', 'sites'] as const).map((tab) => `<button data-tab="${tab}" class="${activeTab === tab ? 'active' : ''}">${tab[0]!.toUpperCase()}${tab.slice(1)}</button>`).join('')}
-    </nav>
-    <div class="app-enter">${feedbackHtml()}${body}</div>`;
-  bindUnlocked();
+  let body: string;
+  if (view === 'create' && create) body = createView(create);
+  else if (view === 'import') body = importView(state);
+  else if ((view === 'reveal-seed' || view === 'reveal-key') && reveal) body = revealView(state);
+  else if (!state.keyring.exists) body = welcomeView();
+  else if (!state.keyring.unlocked) body = lockedView(state);
+  else if (menu === 'account') body = accountMenuView(state);
+  else if (menu === 'network') body = networkMenuView(state);
+  else body = walletView(state);
+  app.innerHTML = `<div class="app-enter">${body}</div>`;
+  bind();
 }
 
-function bindLocked() {
-  document.querySelector<HTMLFormElement>('#import-form')?.addEventListener('submit', (event) => {
+function onSubmit(selector: string, handler: (values: Record<string, string>, form: HTMLFormElement) => Promise<void> | void) {
+  const form = document.querySelector<HTMLFormElement>(selector);
+  form?.addEventListener('submit', (event) => {
     event.preventDefault();
-    const values = new FormData(event.currentTarget as HTMLFormElement);
-    void call('KEYRING_IMPORT', { privateKey: values.get('privateKey'), passphrase: values.get('passphrase') })
-      .then(() => refresh('Test key imported and unlocked.'))
-      .catch((error: Error) => { setFeedback(error.message, true); render(); });
-  });
-  document.querySelector<HTMLFormElement>('#unlock-form')?.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const values = new FormData(event.currentTarget as HTMLFormElement);
-    void call('KEYRING_UNLOCK', { passphrase: values.get('passphrase') })
-      .then(() => refresh('Unlocked.'))
-      .catch((error: Error) => { setFeedback(error.message, true); render(); });
+    const values = Object.fromEntries(new FormData(form)) as Record<string, string>;
+    void Promise.resolve(handler(values, form)).catch((error: Error) => { setFeedback(error.message, true); render(); });
   });
 }
 
-function action(selector: string, handler: (value: string) => Promise<unknown>) {
+function onClick(selector: string, handler: (element: HTMLElement) => void) {
+  document.querySelector<HTMLElement>(selector)?.addEventListener('click', () => handler(document.querySelector<HTMLElement>(selector)!));
+}
+
+function onData(selector: string, handler: (value: string) => Promise<unknown> | unknown) {
   document.querySelectorAll<HTMLElement>(selector).forEach((element) => element.addEventListener('click', () => {
     const value = Object.values(element.dataset)[0];
-    if (!value) return;
-    void handler(value).then(() => refresh()).catch((error: Error) => { setFeedback(error.message, true); render(); });
+    if (value === undefined) return;
+    void Promise.resolve(handler(value)).then((result) => { if (result !== false) void refresh(); }).catch((error: Error) => { setFeedback(error.message, true); render(); });
   }));
 }
 
-function bindUnlocked() {
-  document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((button) => button.addEventListener('click', () => {
-    activeTab = button.dataset.tab as typeof activeTab;
+async function copy(text: string, message = 'Copied to clipboard.') {
+  try { await navigator.clipboard.writeText(text); setFeedback(message); render(); } catch { setFeedback('Copy failed - select and copy manually.', true); render(); }
+}
+
+function pickQuiz(count: number): number[] {
+  const indices = new Set<number>();
+  while (indices.size < 3) indices.add(Math.floor(Math.random() * count));
+  return [...indices].sort((a, b) => a - b);
+}
+
+function bind() {
+  if (!state) return;
+
+  // welcome
+  onClick('#go-create', () => { create = { step: 1, wordCount: 12, passphrase: '', mnemonic: '', saved: false, quiz: [] }; view = 'create'; feedback = ''; render(); });
+  onClick('#go-import', () => { view = 'import'; feedback = ''; render(); });
+
+  // locked
+  onSubmit('#unlock-form', async (values) => { await call('KEYRING_UNLOCK', { passphrase: values.passphrase }); await refresh('Unlocked.'); });
+  onClick('#reset-wallet', () => {
+    if (!confirm('Reset the wallet? This erases the encrypted vault and all accounts on this device. There is no recovery without your Secret Recovery Phrase.')) return;
+    void call('WALLET_RESET').then(() => refresh('Wallet reset. Create or import a wallet to begin.')).catch((error: Error) => { setFeedback(error.message, true); render(); });
+  });
+
+  bindCreate();
+  bindImport();
+  bindReveal();
+  bindAccountMenu();
+  bindNetworkMenu();
+  bindWallet();
+}
+
+function bindCreate() {
+  if (view !== 'create' || !create) return;
+  const flow = create;
+  onSubmit('#create-form', async (values) => {
+    const passphrase = values.passphrase ?? '';
+    if (passphrase !== values.confirm) throw new Error('The passphrases do not match');
+    if (passphrase.length < 8) throw new Error('Use a passphrase of at least 8 characters');
+    flow.wordCount = values.wordCount === '24' ? 24 : 12;
+    flow.passphrase = passphrase;
+    const { mnemonic } = await call<{ mnemonic: string }>('WALLET_GENERATE_MNEMONIC', { wordCount: flow.wordCount });
+    flow.mnemonic = mnemonic;
+    flow.step = 2;
     feedback = '';
     render();
-  }));
-  document.querySelector('#lock')?.addEventListener('click', () => void call('KEYRING_LOCK').then(() => refresh('Locked.')));
-  document.querySelector('#refresh')?.addEventListener('click', () => void refresh());
-  action('[data-switch-network]', (id) => call('NETWORK_SWITCH', { id }));
-  action('[data-remove-network]', (id) => call('NETWORK_REMOVE', { id }));
-  action('[data-remove-token]', (id) => call('TOKEN_REMOVE', { id }));
-  action('[data-revoke]', (origin) => call('PERMISSION_REVOKE', { origin }));
-  document.querySelector<HTMLFormElement>('#network-form')?.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const values = Object.fromEntries(new FormData(event.currentTarget as HTMLFormElement));
-    void call('NETWORK_ADD', values).then(() => refresh('Network added.')).catch((error: Error) => { setFeedback(error.message, true); render(); });
   });
-  document.querySelector<HTMLFormElement>('#token-form')?.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const values = Object.fromEntries(new FormData(event.currentTarget as HTMLFormElement));
-    if (!values.symbol) delete values.symbol;
-    if (!values.decimals) delete values.decimals;
-    void call('TOKEN_ADD', values).then(() => refresh('Token added from the active RPC.')).catch((error: Error) => { setFeedback(error.message, true); render(); });
+  onClick('#seed-reveal', () => { flow.saved = true; render(); }); // reveal unblurs; the checkbox still gates Continue
+  onClick('#seed-grid', () => { if (!flow.saved) { flow.saved = true; render(); } });
+  onClick('#seed-copy', () => void copy(flow.mnemonic, 'Recovery phrase copied.'));
+  const savedBox = document.querySelector<HTMLInputElement>('#seed-saved');
+  savedBox?.addEventListener('change', () => { flow.saved = savedBox.checked; render(); });
+  onClick('#seed-continue', () => { flow.quiz = pickQuiz(flow.mnemonic.split(' ').length); flow.step = 3; render(); });
+  onClick('#seed-back', () => { flow.step = 1; render(); });
+  onSubmit('#confirm-form', async (values) => {
+    const words = flow.mnemonic.split(' ');
+    const wrong = flow.quiz.some((index) => (values[`w${index}`] ?? '').trim().toLowerCase() !== words[index]);
+    if (wrong) throw new Error('Those words do not match. Check your backup and try again.');
+    await call('WALLET_CREATE', { mnemonic: flow.mnemonic, passphrase: flow.passphrase });
+    create = null;
+    view = 'main';
+    await refresh('Wallet created. Your first account is ready.');
+  });
+  onClick('#confirm-back', () => { flow.step = 2; render(); });
+}
+
+function bindImport() {
+  if (view !== 'import') return;
+  onData('[data-import-tab]', (value) => { importTab = value as typeof importTab; feedback = ''; render(); return false; });
+  onSubmit('#import-seed-form', async (values) => { await call('WALLET_IMPORT_SEED', { mnemonic: values.mnemonic, passphrase: values.passphrase }); view = 'main'; await refresh('Wallet restored from your Secret Recovery Phrase.'); });
+  onSubmit('#import-key-form', async (values) => { await call('WALLET_IMPORT_KEY', { privateKey: values.privateKey, passphrase: values.passphrase }); view = 'main'; await refresh('Account imported.'); });
+  onClick('#import-back', () => { view = 'main'; feedback = ''; render(); });
+}
+
+function bindReveal() {
+  if ((view !== 'reveal-seed' && view !== 'reveal-key') || !reveal) return;
+  const current = reveal;
+  onSubmit('#reveal-form', async (values) => {
+    if (current.kind === 'seed') {
+      const { mnemonic } = await call<{ mnemonic: string }>('REVEAL_SEED', { passphrase: values.passphrase });
+      current.secret = mnemonic;
+    } else {
+      const { privateKey } = await call<{ privateKey: string }>('REVEAL_PRIVATE_KEY', { id: current.accountId, passphrase: values.passphrase });
+      current.secret = privateKey;
+    }
+    feedback = '';
+    render();
+  });
+  onClick('#reveal-copy', () => current.secret && void copy(current.secret, 'Copied. Handle with care.'));
+  onClick('#reveal-done', () => { reveal = null; view = 'main'; menu = 'none'; feedback = ''; void refresh(); });
+  onClick('#reveal-cancel', () => { reveal = null; view = 'main'; feedback = ''; render(); });
+}
+
+function bindAccountMenu() {
+  if (menu !== 'account') return;
+  onClick('#menu-close', () => { menu = 'none'; feedback = ''; render(); });
+  onClick('#lock', () => void call('KEYRING_LOCK').then(() => { menu = 'none'; return refresh('Locked.'); }));
+  onData('[data-switch-account]', (id) => call('ACCOUNT_SWITCH', { id }).then(() => { menu = 'none'; }));
+  onData('[data-remove-account]', (id) => {
+    if (!confirm('Remove this account from the wallet?')) return false;
+    return call('ACCOUNT_REMOVE', { id });
+  });
+  onData('[data-show-key]', (id) => { reveal = { kind: 'key', accountId: id }; view = 'reveal-key'; feedback = ''; render(); return false; });
+  onData('[data-rename-account]', (id) => {
+    const account = state!.keyring.accounts.find((a) => a.id === id);
+    const name = prompt('Account name', account?.name ?? '');
+    if (name === null) return false;
+    return call('ACCOUNT_RENAME', { id, name });
+  });
+  onClick('#add-account', () => void call('ACCOUNT_ADD').then(() => refresh('Derived a new account.')).catch((error: Error) => { setFeedback(error.message, true); render(); }));
+  onClick('#import-account', () => { view = 'import'; importTab = 'key'; menu = 'none'; feedback = ''; render(); });
+  onClick('#reveal-seed-btn', () => { reveal = { kind: 'seed' }; view = 'reveal-seed'; feedback = ''; render(); });
+}
+
+function bindNetworkMenu() {
+  if (menu !== 'network') return;
+  onClick('#menu-close', () => { menu = 'none'; feedback = ''; render(); });
+  onData('[data-switch-network]', (id) => call('NETWORK_SWITCH', { id }).then(() => { menu = 'none'; }));
+  onData('[data-remove-network]', (id) => call('NETWORK_REMOVE', { id }));
+  onData('[data-add-network]', async (key) => {
+    const network = NETWORK_CATALOG.find((n) => n.key === key) as CatalogNetwork;
+    const added = await call<{ id: string }>('NETWORK_ADD', { name: network.name, chainId: network.chainId, rpcUrl: network.rpcUrl, symbol: network.symbol, explorer: network.explorer, logo: network.logo });
+    await call('NETWORK_SWITCH', { id: added.id });
+    menu = 'none';
+  });
+  onSubmit('#network-form', async (values) => { const network = await call<{ id: string }>('NETWORK_ADD', values); await call('NETWORK_SWITCH', { id: network.id }); menu = 'none'; await refresh('Network added and selected.'); });
+}
+
+function bindWallet() {
+  if (view !== 'main' || !state?.keyring.unlocked || menu !== 'none') return;
+  document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((button) => button.addEventListener('click', () => { tab = button.dataset.tab as typeof tab; feedback = ''; render(); }));
+  onClick('#open-accounts', () => { menu = 'account'; feedback = ''; render(); });
+  onClick('#open-networks', () => { menu = 'network'; feedback = ''; render(); });
+  onClick('#copy-address', () => state?.keyring.address && void copy(state.keyring.address, 'Address copied.'));
+  onData('[data-remove-token]', (id) => call('TOKEN_REMOVE', { id }));
+  onData('[data-revoke]', (origin) => call('PERMISSION_REVOKE', { origin }));
+  onData('[data-add-token]', async (key) => {
+    const token = TOKEN_CATALOG.find((t) => t.key === key);
+    if (!token) return;
+    await call('TOKEN_ADD', { address: token.address, symbol: token.symbol, decimals: token.decimals, name: token.name, logo: token.logo });
+    setFeedback(`${token.symbol} added.`);
+  });
+  onSubmit('#token-form', async (values, form) => {
+    const payload: Record<string, unknown> = { address: values.address };
+    if (values.symbol) payload.symbol = values.symbol;
+    if (values.decimals) payload.decimals = values.decimals;
+    await call('TOKEN_ADD', payload);
+    form.reset();
+    await refresh('Token added from the active RPC.');
   });
 }
 
+// Lazy-mount the 3D mascot into the persistent popup hero when WebGL is available and
+// reduced-motion is off. Runs once (the hero lives outside #app, so re-renders never
+// remount three.js); the static logo is the fallback.
+function mountMascot() {
+  const canvas = document.querySelector<HTMLCanvasElement>('#mascot-canvas');
+  if (!canvas) return;
+  const gl = (() => { try { return canvas.getContext('webgl2') || canvas.getContext('webgl'); } catch { return null; } })();
+  if (!gl || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const script = document.createElement('script');
+  script.src = 'mascot.js';
+  script.onerror = () => script.remove();
+  document.body.appendChild(script);
+}
+
+mountMascot();
 void refresh();

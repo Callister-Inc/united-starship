@@ -6,6 +6,8 @@ export interface NetworkConfig {
   chainId: Hex;
   rpcUrl: string;
   symbol: string;
+  explorer?: string;
+  logo?: string; // bundled logo filename under logos/networks/ (CSP-safe, no remote images)
 }
 
 export interface TokenConfig {
@@ -15,13 +17,24 @@ export interface TokenConfig {
   symbol: string;
   decimals: number;
   name?: string;
+  logo?: string; // bundled logo filename under logos/tokens/
 }
 
 export interface SitePermission {
   origin: string;
-  account: Hex;
+  account: Hex; // the active account exposed to this origin (follows the wallet's active account)
   tabId?: number;
   grantedAt: number;
+}
+
+// Public account metadata. Addresses are public; the seed and private keys never leave
+// the offscreen keyring, so this can live in plaintext storage alongside networks/tokens.
+export interface AccountMeta {
+  id: string;
+  type: 'hd' | 'imported';
+  index?: number; // HD address index (m/44'/60'/0'/0/index)
+  address: Hex;
+  name: string;
 }
 
 export interface PendingApproval {
@@ -47,6 +60,8 @@ export const STORAGE_KEYS = {
   tokens: 'tokens',
   permissions: 'permissions',
   vault: 'keyringVault',
+  accounts: 'accounts',
+  activeAccountId: 'activeAccountId',
   pending: 'pendingApprovals',
 } as const;
 
