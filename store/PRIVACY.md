@@ -1,0 +1,69 @@
+<!-- EFFECTIVE DATE: set on publish -->
+
+# UnSafe Wallet - Privacy Policy
+
+Last updated: (set at publish)
+
+The authoritative hosted copy of this policy is served at https://darkartistry.github.io/unsafe-wallet/privacy.html
+
+UnSafe Wallet is an open-source Manifest V3 Chrome extension: a developer wallet for testing against local and forked EVM chains.
+Its guiding principle for privacy is simple: everything it stores stays on your own device, and the only thing it sends over the network is a JSON-RPC request to the endpoint you configure yourself.
+
+## Summary
+
+UnSafe Wallet does not collect, transmit, sell, or share any personal data.
+There is no analytics, no telemetry, no tracking, and no developer-controlled server involved anywhere in its operation.
+
+## What data exists, and where it lives
+
+All of the extension's data is stored locally in chrome.storage.local on your device.
+None of it is sent to the developer or to any third party.
+The data consists of:
+
+- Your encrypted private-key vault (the single test key you import).
+- Your configured networks (name, RPC URL, chain ID, native symbol).
+- Any ERC-20 tokens you add (address, symbol, decimals, name).
+- Your per-site connection permissions (which origins you connected and the account you shared with them).
+
+Of these, only the private-key vault is encrypted.
+Your networks, tokens, and site permissions are stored as ordinary local data.
+All of it remains on your device.
+
+## How your key is protected
+
+You import exactly one raw private key.
+It is encrypted with AES-256-GCM, using a key derived by PBKDF2-SHA-256 with 310,000 iterations from a passphrase you choose (minimum 8 characters).
+The encrypted vault is written only to chrome.storage.local on your device and is never transmitted anywhere.
+The decrypted private key exists only in the ephemeral memory of an offscreen document while the wallet is unlocked; it is never held by the service worker and is lost when the browser session ends.
+There is no mnemonic, HD wallet, hardware wallet, cloud sync, or account recovery.
+
+## Network activity
+
+The only runtime network egress the extension performs is JSON-RPC POST requests to the RPC URL(s) you configure.
+The extension contacts no other destination.
+When you view balances, add tokens, switch networks, or send transactions and messages, those requests go to your configured RPC endpoint and nowhere else.
+Because you choose the endpoint, it may be a plaintext http address (for example a localhost node) or an https address (for example a remote fork).
+The extension itself sends nothing to any developer-controlled server.
+
+## What the extension does NOT do
+
+- No analytics, telemetry, or usage tracking.
+- No price, portfolio, token-list, phishing, scam-scoring, or transaction-simulation service.
+- No hosted wallet API and no external detection service.
+- No sale of data, and no sharing of data with third parties.
+- No collection or transmission of personal or financial information of any kind.
+
+## Open source
+
+UnSafe Wallet is open source under the MIT license.
+You can read the full source, verify these claims, and see exactly what the extension does at:
+https://github.com/DarkArtistry/unsafe-wallet
+
+## Contact
+
+Questions or concerns can be raised on the project's GitHub issue tracker:
+https://github.com/DarkArtistry/unsafe-wallet/issues
+
+## Changes to this policy
+
+If this policy changes, the updated version will be published at the hosted URL above with a new effective date.

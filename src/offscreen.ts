@@ -9,19 +9,20 @@ import {
   type EncryptedVault,
 } from './keyring';
 
+// Offscreen documents expose only a restricted chrome API surface (chrome.runtime is
+// present, the storage API is NOT), so this context never touches persistent storage.
+// The service worker owns the encrypted vault and passes it in by message when needed;
+// the decrypted private key lives only here, in ephemeral offscreen memory.
 let unlockedKey: Hex | null = null;
 
-async function importKey(privateKeyInput: string, passphrase: string): Promise<Hex> {
+async function importKey(privateKeyInput: string, passphrase: string): Promise<EncryptedVault> {
   const vault = await encryptPrivateKey(privateKeyInput, passphrase);
-  await chrome.storage.local.set({ keyringVault: vault });
   unlockedKey = await decryptPrivateKey(vault, passphrase);
-  return vault.address;
+  return vault;
 }
 
-async function unlock(passphrase: string): Promise<Hex> {
-  const { keyringVault } = await chrome.storage.local.get('keyringVault') as { keyringVault?: EncryptedVault };
-  if (!keyringVault) throw new Error('No key has been imported');
-  unlockedKey = await decryptPrivateKey(keyringVault, passphrase);
+async function unlock(vault: EncryptedVault, passphrase: string): Promise<Hex> {
+  unlockedKey = await decryptPrivateKey(vault, passphrase);
   return keyAddress(unlockedKey);
 }
 
@@ -42,12 +43,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.target !== 'OFFSCREEN') return false;
   void (async () => {
     switch (message.type) {
-      case 'KEYRING_STATUS': {
-        const { keyringVault } = await chrome.storage.local.get('keyringVault') as { keyringVault?: EncryptedVault };
-        return { exists: Boolean(keyringVault), unlocked: Boolean(unlockedKey), address: keyringVault?.address ?? null };
+      case 'KEYRING_STATUS': return { unlocked: Boolean(unlockedKey) };
+      case 'KEYRING_IMPORT': {
+        const vault = await importKey(message.privateKey, message.passphrase);
+        return { vault, address: vault.address };
       }
-      case 'KEYRING_IMPORT': return { address: await importKey(message.privateKey, message.passphrase) };
-      case 'KEYRING_UNLOCK': return { address: await unlock(message.passphrase) };
+      case 'KEYRING_UNLOCK': return { address: await unlock(message.vault as EncryptedVault, message.passphrase) };
       case 'KEYRING_LOCK': unlockedKey = null; return { locked: true };
       case 'SIGN_TRANSACTION': return { raw: await signTransaction(privateKey(), reviveTransaction(message.transaction)) };
       case 'SIGN_MESSAGE': {

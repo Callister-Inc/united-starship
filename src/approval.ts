@@ -26,14 +26,16 @@ async function render() {
   const pending = await background<PendingApproval | null>('APPROVAL_GET', { id });
   if (!pending) throw new Error('This request expired. Return to the dapp and try again.');
   app.innerHTML = `
-    <span class="pill">${escapeHtml(pending.kind)}</span>
-    <h1>${escapeHtml(pending.title)}</h1>
-    <p class="muted">Requested by</p>
-    <p class="address">${escapeHtml(pending.origin)}</p>
-    <h2>Review exact request</h2>
-    <pre>${escapeHtml(JSON.stringify(pending.payload, null, 2))}</pre>
-    <p class="muted">UnSafe warns but does not simulate, block, score, or send this request to any external detection service.</p>
-    <div class="approval-actions"><button class="secondary" id="reject">Reject</button><button id="approve">Approve</button></div>`;
+    <div class="app-enter">
+      <span class="pill">${escapeHtml(pending.kind)}</span>
+      <h1 style="margin-top:10px">${escapeHtml(pending.title)}</h1>
+      <p class="muted" style="margin-bottom:6px">Requested by</p>
+      <div class="req-origin">${escapeHtml(pending.origin)}</div>
+      <h2>Review exact request</h2>
+      <pre>${escapeHtml(JSON.stringify(pending.payload, null, 2))}</pre>
+      <p class="muted">UnSafe warns but does not simulate, block, score, or send this request to any external detection service.</p>
+      <div class="approval-actions"><button class="secondary" id="reject">Reject</button><button id="approve">Approve</button></div>
+    </div>`;
   document.querySelector('#reject')?.addEventListener('click', () => void decide(false));
   document.querySelector('#approve')?.addEventListener('click', () => void decide(true));
 }
