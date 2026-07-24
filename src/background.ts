@@ -14,7 +14,10 @@ import {
 } from './shared';
 import { probeToken, readTokenBalance } from './token';
 import { classifyProviderMethod } from './provider-router';
-import type { EncryptedVault } from './keyring';
+import type { AccountMeta } from './shared';
+import type { AccountDescriptor, EncryptedVault } from './keyring';
+
+interface KeyringResult { vault: EncryptedVault; accounts: AccountDescriptor[]; activeAddress?: Hex; migrated?: boolean }
 
 type ApprovalResolution = { resolve: (approved: boolean) => void; windowId?: number };
 const approvalResolvers = new Map<string, ApprovalResolution>();
@@ -70,12 +73,71 @@ async function keyring<T = unknown>(type: string, payload: Record<string, unknow
   return response.result;
 }
 
-async function keyringStatus(): Promise<{ exists: boolean; unlocked: boolean; address: Hex | null }> {
-  // The service worker owns the encrypted vault; the offscreen document only knows whether
-  // a decrypted key is currently held in its memory. Offscreen has no chrome.storage access.
-  const { keyringVault } = await chrome.storage.local.get(STORAGE_KEYS.vault) as { keyringVault?: EncryptedVault };
+interface KeyringStatus {
+  exists: boolean;
+  unlocked: boolean;
+  accounts: AccountMeta[];
+  active: AccountMeta | null;
+  activeAccountId: string | null;
+  address: Hex | null;
+  hasSeed: boolean; // whether a Secret Recovery Phrase exists (drives the reveal-seed option)
+}
+
+async function keyringStatus(): Promise<KeyringStatus> {
+  // The service worker owns the encrypted vault and the public account metadata; the
+  // offscreen document only reports whether decrypted keys are currently in its memory.
+  // Offscreen has no chrome.storage access.
+  const stored = await chrome.storage.local.get([STORAGE_KEYS.vault, STORAGE_KEYS.accounts, STORAGE_KEYS.activeAccountId]) as {
+    keyringVault?: EncryptedVault;
+    accounts?: AccountMeta[];
+    activeAccountId?: string;
+  };
+  const accounts = stored.accounts ?? [];
   const { unlocked } = await keyring<{ unlocked: boolean }>('KEYRING_STATUS');
-  return { exists: Boolean(keyringVault), unlocked, address: keyringVault?.address ?? null };
+  const active = accounts.find((account) => account.id === stored.activeAccountId) ?? accounts[0] ?? null;
+  return {
+    exists: Boolean(stored.keyringVault),
+    unlocked,
+    accounts,
+    active,
+    activeAccountId: active?.id ?? null,
+    address: active?.address ?? null,
+    hasSeed: accounts.some((account) => account.type === 'hd'),
+  };
+}
+
+// Reconcile offscreen's account descriptors into persisted metadata, preserving user
+// names/ids by address and assigning defaults to new accounts. Persists the vault too.
+async function applyKeyringResult(result: KeyringResult): Promise<AccountMeta[]> {
+  const stored = await chrome.storage.local.get([STORAGE_KEYS.accounts, STORAGE_KEYS.activeAccountId]) as {
+    accounts?: AccountMeta[];
+    activeAccountId?: string;
+  };
+  const previous = new Map((stored.accounts ?? []).map((account) => [account.address.toLowerCase(), account]));
+  let importedSeen = 0;
+  const accounts: AccountMeta[] = result.accounts.map((descriptor) => {
+    if (descriptor.type === 'imported') importedSeen += 1;
+    const existing = previous.get(descriptor.address.toLowerCase());
+    if (existing) return { ...existing, type: descriptor.type, index: descriptor.index, address: descriptor.address };
+    return {
+      id: crypto.randomUUID(),
+      type: descriptor.type,
+      index: descriptor.index,
+      address: descriptor.address,
+      name: descriptor.type === 'hd' ? `Account ${(descriptor.index ?? 0) + 1}` : `Imported ${importedSeen}`,
+    };
+  });
+  let activeAccountId = stored.activeAccountId;
+  if (result.activeAddress) {
+    activeAccountId = accounts.find((account) => account.address.toLowerCase() === result.activeAddress!.toLowerCase())?.id ?? activeAccountId;
+  }
+  if (!accounts.some((account) => account.id === activeAccountId)) activeAccountId = accounts[0]?.id;
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.vault]: result.vault,
+    [STORAGE_KEYS.accounts]: accounts,
+    [STORAGE_KEYS.activeAccountId]: activeAccountId,
+  });
+  return accounts;
 }
 
 async function broadcast(event: 'chainChanged' | 'accountsChanged' | 'connect' | 'disconnect', data: unknown): Promise<void> {
@@ -129,8 +191,11 @@ async function resolveApproval(id: string, approved: boolean): Promise<void> {
 }
 
 function requirePermission(origin: string, permissions: SitePermission[], address: Hex | null): SitePermission {
+  // Authorization is origin-based: a connected site sees whichever account is active,
+  // and follows it when the user switches (the MetaMask default). The per-transaction
+  // from-address is still checked against the active account in prepareTransaction.
   const permission = permissions.find((entry) => entry.origin === origin);
-  if (!address || !permission || permission.account.toLowerCase() !== address.toLowerCase()) {
+  if (!address || !permission) {
     throw new ProviderRpcError(4100, 'This site is not connected to UnSafe Wallet');
   }
   return permission;
@@ -184,14 +249,24 @@ async function addNetwork(input: unknown): Promise<NetworkConfig> {
   const value = input as Record<string, unknown>;
   const rpcUrls = Array.isArray(value.rpcUrls) ? value.rpcUrls : [value.rpcUrl];
   const rpcUrl = assertRpcUrl(String(rpcUrls[0] ?? ''));
+  const chainId = normalizeChainId(value.chainId);
+  const explorer = value.explorer !== undefined ? String(value.explorer)
+    : Array.isArray(value.blockExplorerUrls) && value.blockExplorerUrls[0] ? String(value.blockExplorerUrls[0]) : undefined;
+  const { networks } = await getState();
+  // A catalog network re-added by one click should switch to the existing entry rather
+  // than pile up duplicates; a custom fork on the same chainId with a *different* RPC is
+  // still a distinct network and is added (duplicate chain IDs remain allowed).
+  const existing = networks.find((entry) => entry.chainId === chainId && entry.rpcUrl === rpcUrl);
+  if (existing) return existing;
   const network: NetworkConfig = {
     id: crypto.randomUUID(),
     name: String(value.chainName ?? value.name ?? 'Custom network'),
-    chainId: normalizeChainId(value.chainId),
+    chainId,
     rpcUrl,
     symbol: String((value.nativeCurrency as { symbol?: unknown } | undefined)?.symbol ?? value.symbol ?? 'ETH'),
+    ...(explorer ? { explorer } : {}),
+    ...(value.logo ? { logo: String(value.logo) } : {}),
   };
-  const { networks } = await getState();
   await chrome.storage.local.set({ [STORAGE_KEYS.networks]: [...networks, network] });
   return network;
 }
@@ -212,6 +287,8 @@ async function addToken(input: Record<string, unknown>): Promise<TokenConfig> {
   const network = state.networks.find((entry) => entry.id === networkId);
   if (!network) throw new Error('Unknown token network');
   const metadata = await probeToken(network, String(input.address));
+  const existing = state.tokens.find((entry) => entry.networkId === networkId && entry.address.toLowerCase() === metadata.address.toLowerCase());
+  if (existing) return existing;
   const token: TokenConfig = {
     id: crypto.randomUUID(),
     networkId,
@@ -219,6 +296,7 @@ async function addToken(input: Record<string, unknown>): Promise<TokenConfig> {
     symbol: String(input.symbol ?? metadata.symbol ?? 'TOKEN'),
     decimals: Number(input.decimals ?? metadata.decimals ?? 18),
     name: String(input.name ?? metadata.name ?? ''),
+    ...(input.logo ? { logo: String(input.logo) } : {}),
   };
   if (!Number.isInteger(token.decimals) || token.decimals < 0 || token.decimals > 255) throw new Error('Invalid token decimals');
   await chrome.storage.local.set({ [STORAGE_KEYS.tokens]: [...state.tokens, token] });
@@ -232,8 +310,8 @@ async function handleProvider(method: string, params: unknown[], origin: string,
     case 'chainId': return state.activeNetwork.chainId;
     case 'netVersion': return BigInt(state.activeNetwork.chainId).toString(10);
     case 'accounts': {
-      const permission = status.address && state.permissions.find((entry) => entry.origin === origin && entry.account.toLowerCase() === status.address?.toLowerCase());
-      return permission ? [status.address] : [];
+      const connected = state.permissions.some((entry) => entry.origin === origin);
+      return connected && status.address ? [status.address] : [];
     }
     case 'requestAccounts': {
       if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Unlock UnSafe Wallet before connecting');
@@ -281,7 +359,7 @@ async function handleProvider(method: string, params: unknown[], origin: string,
       if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Wallet is locked');
       await requestApproval({ kind: 'transaction', origin, title: 'Sign and send transaction', payload: params[0] });
       const transaction = await prepareTransaction(state.activeNetwork, params[0], status.address);
-      const { raw } = await keyring<{ raw: Hex }>('SIGN_TRANSACTION', { transaction: serializeTransaction(transaction) });
+      const { raw } = await keyring<{ raw: Hex }>('SIGN_TRANSACTION', { address: status.address, transaction: serializeTransaction(transaction) });
       return rpcRequest(state.activeNetwork, 'eth_sendRawTransaction', [raw]);
     }
     case 'personalSign': {
@@ -293,7 +371,7 @@ async function handleProvider(method: string, params: unknown[], origin: string,
       }
       const data = typeof first === 'string' && isHex(first) ? first as Hex : stringToHex(String(first ?? ''));
       await requestApproval({ kind: 'message', origin, title: 'Sign message', payload: { data } });
-      return (await keyring<{ signature: Hex }>('SIGN_MESSAGE', { data })).signature;
+      return (await keyring<{ signature: Hex }>('SIGN_MESSAGE', { address: status.address, data })).signature;
     }
     case 'signTypedDataV4': {
       requirePermission(origin, state.permissions, status.address);
@@ -303,7 +381,7 @@ async function handleProvider(method: string, params: unknown[], origin: string,
       const raw = params[1] ?? params[0];
       const typedData = typeof raw === 'string' ? JSON.parse(raw) : raw;
       await requestApproval({ kind: 'typedData', origin, title: 'Sign typed data', payload: typedData });
-      return (await keyring<{ signature: Hex }>('SIGN_TYPED_DATA', { typedData })).signature;
+      return (await keyring<{ signature: Hex }>('SIGN_TYPED_DATA', { address: status.address, typedData })).signature;
     }
     case 'rpc':
       return rpcRequest(state.activeNetwork, method, params);
@@ -313,38 +391,133 @@ async function handleProvider(method: string, params: unknown[], origin: string,
 async function getUiState() {
   const state = await getState();
   const status = await keyringStatus();
-  let nativeBalance: { raw: Hex; formatted: string } | null = null;
   const tokenBalances: Record<string, { raw?: Hex; formatted?: string; error?: string }> = {};
-  if (status.address) {
+  // Native balance per account so the account switcher can show each one (bounded fan-out;
+  // a handful of accounts). Token balances only for the active account.
+  const accountBalances: Record<string, { raw: Hex; formatted: string } | null> = {};
+  await Promise.all(status.accounts.map(async (account) => {
     try {
-      const raw = await rpcRequest<Hex>(state.activeNetwork, 'eth_getBalance', [status.address, 'latest']);
-      nativeBalance = { raw, formatted: formatEther(BigInt(raw)) };
-    } catch { nativeBalance = null; }
+      const raw = await rpcRequest<Hex>(state.activeNetwork, 'eth_getBalance', [account.address, 'latest']);
+      accountBalances[account.id] = { raw, formatted: formatEther(BigInt(raw)) };
+    } catch { accountBalances[account.id] = null; }
+  }));
+  const nativeBalance = status.active ? accountBalances[status.active.id] ?? null : null;
+  if (status.address) {
     await Promise.all(state.tokens.filter((token) => token.networkId === state.activeNetwork.id).map(async (token) => {
       try { tokenBalances[token.id] = await readTokenBalance(state.activeNetwork, token, status.address as Hex); }
       catch (error) { tokenBalances[token.id] = { error: error instanceof Error ? error.message : String(error) }; }
     }));
   }
-  return { ...state, keyring: status, nativeBalance, tokenBalances };
+  return { ...state, keyring: status, nativeBalance, tokenBalances, accountBalances };
+}
+
+async function activeAddress(): Promise<Hex | null> {
+  return (await keyringStatus()).address;
 }
 
 async function handleUi(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
   switch (method) {
     case 'GET_STATE': return getUiState();
-    case 'KEYRING_IMPORT': {
-      const { vault, address } = await keyring<{ vault: EncryptedVault; address: Hex }>('KEYRING_IMPORT', params);
-      await chrome.storage.local.set({ [STORAGE_KEYS.vault]: vault });
-      await broadcast('accountsChanged', [address]);
-      return { address };
+
+    // Stateless mnemonic generation; the popup holds the phrase through backup + confirm.
+    case 'WALLET_GENERATE_MNEMONIC':
+      return keyring<{ mnemonic: string }>('GENERATE_MNEMONIC', { wordCount: params.wordCount });
+
+    case 'WALLET_CREATE': {
+      const result = await keyring<KeyringResult>('VAULT_CREATE', { mnemonic: params.mnemonic, passphrase: params.passphrase });
+      await applyKeyringResult(result);
+      await broadcast('accountsChanged', result.activeAddress ? [result.activeAddress] : []);
+      return { address: result.activeAddress };
+    }
+    // Restoring an existing HD wallet is the same seal path as create, from a supplied seed.
+    case 'WALLET_IMPORT_SEED': {
+      const result = await keyring<KeyringResult>('VAULT_CREATE', { mnemonic: params.mnemonic, passphrase: params.passphrase });
+      await applyKeyringResult(result);
+      await broadcast('accountsChanged', result.activeAddress ? [result.activeAddress] : []);
+      return { address: result.activeAddress };
+    }
+    case 'WALLET_IMPORT_KEY': {
+      const status = await keyringStatus();
+      // With an unlocked wallet, add a standalone account; with no wallet yet, this is the
+      // key-only path (the kept Anvil/Foundry test-key import) that seals a fresh vault.
+      const result = status.exists
+        ? await keyring<KeyringResult>('ACCOUNT_IMPORT_KEY', { privateKey: params.privateKey })
+        : await keyring<KeyringResult>('VAULT_CREATE_FROM_KEY', { privateKey: params.privateKey, passphrase: params.passphrase });
+      await applyKeyringResult(result);
+      await broadcast('accountsChanged', result.activeAddress ? [result.activeAddress] : []);
+      return { address: result.activeAddress };
+    }
+    case 'ACCOUNT_ADD': {
+      const result = await keyring<KeyringResult>('ACCOUNT_ADD');
+      await applyKeyringResult(result);
+      await broadcast('accountsChanged', result.activeAddress ? [result.activeAddress] : []);
+      return { address: result.activeAddress };
+    }
+    case 'ACCOUNT_SWITCH': {
+      const { accounts } = await keyringStatus();
+      const target = accounts.find((account) => account.id === params.id);
+      if (!target) throw new Error('Unknown account');
+      const { permissions } = await getState();
+      await chrome.storage.local.set({
+        [STORAGE_KEYS.activeAccountId]: target.id,
+        [STORAGE_KEYS.permissions]: permissions.map((permission) => ({ ...permission, account: target.address })),
+      });
+      // Connected sites follow the active account, like MetaMask.
+      await broadcast('accountsChanged', [target.address]);
+      return { address: target.address };
+    }
+    case 'ACCOUNT_RENAME': {
+      const { accounts } = await keyringStatus();
+      const name = String(params.name ?? '').trim().slice(0, 40);
+      if (!name) throw new Error('Give the account a name');
+      await chrome.storage.local.set({ [STORAGE_KEYS.accounts]: accounts.map((account) => account.id === params.id ? { ...account, name } : account) });
+      return null;
+    }
+    case 'ACCOUNT_REMOVE': {
+      const { accounts } = await keyringStatus();
+      const target = accounts.find((account) => account.id === params.id);
+      if (!target) throw new Error('Unknown account');
+      const result = await keyring<KeyringResult>('ACCOUNT_REMOVE', { address: target.address });
+      // No activeAddress override: applyKeyringResult keeps the active account if it survived,
+      // otherwise falls back to the first account.
+      await applyKeyringResult(result);
+      const address = await activeAddress();
+      await broadcast('accountsChanged', address ? [address] : []);
+      return null;
+    }
+    case 'REVEAL_SEED': {
+      const { keyringVault } = await chrome.storage.local.get(STORAGE_KEYS.vault) as { keyringVault?: EncryptedVault };
+      if (!keyringVault) throw new Error('No wallet exists yet');
+      return keyring<{ mnemonic: string }>('REVEAL_SEED', { vault: keyringVault, passphrase: params.passphrase });
+    }
+    case 'REVEAL_PRIVATE_KEY': {
+      const { keyringVault } = await chrome.storage.local.get(STORAGE_KEYS.vault) as { keyringVault?: EncryptedVault };
+      if (!keyringVault) throw new Error('No wallet exists yet');
+      const { accounts } = await keyringStatus();
+      const target = accounts.find((account) => account.id === params.id);
+      if (!target) throw new Error('Unknown account');
+      return keyring<{ privateKey: Hex }>('REVEAL_PRIVATE_KEY', { vault: keyringVault, passphrase: params.passphrase, address: target.address });
     }
     case 'KEYRING_UNLOCK': {
       const { keyringVault } = await chrome.storage.local.get(STORAGE_KEYS.vault) as { keyringVault?: EncryptedVault };
-      if (!keyringVault) throw new Error('No key has been imported');
-      const result = await keyring<{ address: Hex }>('KEYRING_UNLOCK', { vault: keyringVault, passphrase: params.passphrase });
-      await broadcast('accountsChanged', [result.address]);
-      return result;
+      if (!keyringVault) throw new Error('No wallet exists yet');
+      const result = await keyring<KeyringResult>('VAULT_UNLOCK', { vault: keyringVault, passphrase: params.passphrase });
+      // Persist the (possibly v1->v2 migrated) vault and reconcile accounts.
+      await applyKeyringResult(result);
+      const address = await activeAddress();
+      await broadcast('accountsChanged', address ? [address] : []);
+      return { address };
     }
     case 'KEYRING_LOCK': await keyring('KEYRING_LOCK'); await broadcast('accountsChanged', []); return null;
+    case 'WALLET_RESET': {
+      // Erase the wallet from this device. Networks/tokens are kept; the encrypted vault,
+      // accounts, active-account pointer, and site permissions are cleared. There is no
+      // passphrase recovery, so this is the only way back in after a forgotten passphrase.
+      await keyring('KEYRING_LOCK').catch(() => undefined);
+      await chrome.storage.local.remove([STORAGE_KEYS.vault, STORAGE_KEYS.accounts, STORAGE_KEYS.activeAccountId, STORAGE_KEYS.permissions]);
+      await broadcast('accountsChanged', []);
+      return null;
+    }
     case 'NETWORK_ADD': return addNetwork(params);
     case 'NETWORK_SWITCH': return switchNetwork(String(params.id ?? params.chainId));
     case 'NETWORK_REMOVE': {

@@ -2,7 +2,7 @@
 
 > **UnSafe is for test keys only. Never fund an account imported into this wallet.**
 
-UnSafe Wallet is blAIcos's guardrail-free Ethereum developer wallet. It is a from-scratch Manifest V3 Chrome extension for local chains and mainnet forks: it trusts the configured JSON-RPC endpoint, signs with an explicitly imported test key, and does not substitute hosted data or apply mainnet address/network blocklists.
+UnSafe Wallet is blAIcos's guardrail-free Ethereum developer wallet. It is a from-scratch Manifest V3 Chrome extension for local chains and mainnet forks: it trusts the configured JSON-RPC endpoint, signs with keys you create or import (a BIP-39 HD wallet, or standalone test keys), and does not substitute hosted data or apply mainnet address/network blocklists.
 
 This is an MVP, not a consumer wallet or a MetaMask replacement.
 
@@ -12,7 +12,8 @@ MetaMask is a consumer wallet.
 Its job is to protect ordinary users holding real funds, so it is built around consumer-safety rails: it warns on or restricts unusual custom networks, it does not exist to pass arbitrary `anvil_*` or `tenderly_*` cheat RPCs straight through to your node, it layers on phishing, allowance, and scam guardrails, and it is not designed for rapidly adding and discarding throwaway networks and tokens against a fork.
 Those rails are exactly right for a consumer wallet, and exactly the friction a protocol developer hits when testing against a local or forked chain (blAIcos forks, Anvil, Foundry, Tenderly).
 
-UnSafe Wallet deliberately removes those rails, for testing only:
+UnSafe Wallet is a full-featured wallet in its own right: a BIP-39 HD wallet with multiple accounts, import by Secret Recovery Phrase or by private key, a network switcher over a bundled catalog of common EVM networks, and a bundled token catalog.
+What sets it apart from MetaMask is not a shorter feature list but the deliberate removal of consumer-safety rails, for testing only:
 
 - **Verbatim configured-RPC passthrough**, cheat methods included (`anvil_*`, `hardhat_*`, `tenderly_*`, `evm_*`).
 - **Add any network and any token** - any chain ID (duplicates allowed, no reserved mainnet), any HTTP(S) RPC host, any ERC-20 address. No allowlist, no blocklist.
@@ -20,7 +21,7 @@ UnSafe Wallet deliberately removes those rails, for testing only:
 
 The trade-off is stated plainly and permanently: a prominent hazard-amber banner reading **"UnSafe - test keys only. Never fund this wallet."** is shown on every popup and approval screen, because removing the guardrails is only safe when the key is worthless.
 
-Be explicit about the danger - the name says it. Because it removes those protections, UnSafe Wallet **must never hold a real private key or real funds**.
+Be explicit about the danger - the name says it. Because it removes those protections, UnSafe Wallet **must never hold real keys or real funds**.
 It is not a consumer wallet.
 By default it only claims `window.ethereum` when no other provider is present, so it **coexists with MetaMask through EIP-6963** (`io.blaicos.unsafe`, `isMetaMask: false`) rather than replacing it. The provider is always reachable as `window.unsafeEthereum`.
 
@@ -32,7 +33,10 @@ By default it only claims `window.ethereum` when no other provider is present, s
 - `eth_getBalance` and ERC-20 `balanceOf` always go to the active configured RPC, including when `chainId` is `0x1`.
 - Any HTTP(S) RPC, chain ID, duplicate chain ID, and ERC-20 address can be added. There is no known-token or known-network list.
 - Unknown RPC methods are passed through verbatim, including `anvil_*`, `hardhat_*`, `tenderly_*`, and `evm_*` methods.
-- AES-GCM encrypted raw-private-key import behind PBKDF2/passphrase; the decrypted test key exists only in offscreen-document memory and never in the service worker.
+- BIP-39 HD wallet: create a new wallet with a 12- or 24-word Secret Recovery Phrase (shown once for backup behind an explicit "I've saved it" step, then a confirm step), derive account 0 at `m/44'/60'/0'/0/0`, and add more accounts at the next indices; the active account can be switched and connected dapps follow it.
+- Import an existing HD wallet by Secret Recovery Phrase (BIP-39 checksum validated before anything is saved) or a standalone account by private key alongside the HD accounts, including Anvil/Foundry deterministic test keys.
+- Reveal the Secret Recovery Phrase and show any account's private key behind the passphrase; lock and unlock with the passphrase.
+- All mnemonic generation, derivation, and signing use the audited viem library (which wraps `@scure/bip39` and `@scure/bip32`); the seed plus any imported private keys live in one AES-256-GCM vault (PBKDF2-SHA-256, 310,000 iterations), and the decrypted secrets exist only in offscreen-document memory, never in the service worker.
 - EIP-1559 and legacy transaction signing with overridable fields, RPC-fetched nonce/gas/fees, `personal_sign`, and `eth_signTypedData_v4`.
 - Explicit dapp approvals for connection, networks, tokens, transactions, and messages; connected-site revocation in the popup.
 - No price, portfolio, token-list, phishing, simulation, analytics, telemetry, or hosted wallet API calls. The only runtime network egress is to user-configured RPC URLs.
@@ -51,7 +55,7 @@ offscreen keyring (decrypt + sign only)
 popup / approval windows ── service worker
 ```
 
-The service worker rehydrates networks, tokens, permissions, and the encrypted vault from `chrome.storage.local`. It never receives a plaintext private key. Approval continuations are deliberately MVP-grade and remain live while the service worker handles the open approval window; durable restart recovery is a follow-up hardening item.
+The service worker rehydrates networks, tokens, permissions, and the encrypted vault from `chrome.storage.local`. It never receives a plaintext seed or private key. Approval continuations are deliberately MVP-grade and remain live while the service worker handles the open approval window; durable restart recovery is a follow-up hardening item.
 
 ## Develop and load unpacked
 
@@ -68,13 +72,13 @@ The default network is Anvil at `http://127.0.0.1:8545`, chain ID `31337`.
 
 ## End-to-end Anvil smoke test
 
-Start Anvil and import one of the deterministic private keys printed by Anvil. These are public test keys; never reuse one elsewhere.
+Start Anvil. In the extension, either create a new wallet (which generates a BIP-39 Secret Recovery Phrase), restore an existing HD wallet by Secret Recovery Phrase, or import one of the deterministic private keys printed by Anvil. These are public test keys; never reuse one elsewhere.
 
 ```sh
 anvil
 ```
 
-Open the extension, import the key with a local passphrase, and confirm its native balance. On any local test page, collect the EIP-6963 provider and request access:
+Set a local passphrase to encrypt the vault, then confirm the active account's native balance. On any local test page, collect the EIP-6963 provider and request access:
 
 ```js
 let unsafe;
@@ -123,10 +127,10 @@ Automated Chrome runners do not reliably load unpacked MV3 extensions, so this b
 1. Run `npm ci && npm run check && npm run package`.
 2. Start a chain-1 fork: `anvil --fork-url "$YOUR_ARCHIVE_RPC" --chain-id 1`. Keep it bound to localhost.
 3. Open `chrome://extensions`, enable Developer mode, click **Load unpacked**, and select the generated `dist/` directory. Confirm Chrome reports no manifest or service-worker errors.
-4. Open UnSafe Wallet and import Anvil account zero (`0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80`) with a disposable passphrase. Confirm the permanent red **test keys only / never fund this** banner remains visible on every popup screen.
+4. Open UnSafe Wallet and set up an account with a disposable passphrase: create a new wallet (generating a Secret Recovery Phrase), restore one by Secret Recovery Phrase, or import Anvil account zero (`0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80`) by private key. Confirm the permanent red **test keys only / never fund this** banner remains visible on every popup screen.
 5. Add `http://127.0.0.1:8545` as a network with chain ID `1`, then select it. Confirm the displayed address balance matches `cast balance <address> --rpc-url http://127.0.0.1:8545`.
 6. Change that balance through the fork (`cast rpc anvil_setBalance <address> 0x21e19e0c9bab2400000 --rpc-url http://127.0.0.1:8545`), refresh the popup, and confirm the new value appears. This proves chain-1 balance reads use the configured fork rather than a hosted API.
-7. From Tokens, add a contract that exists in the fork—mainnet USDC (`0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48`) is convenient. Confirm it is accepted on the chain-1 fork and `balanceOf` matches a direct `cast call` against the same RPC. For plain non-forked Anvil, deploy any ERC-20 and add its address instead.
+7. From Tokens, add a contract that exists in the fork - mainnet USDC (`0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48`) is convenient. Confirm it is accepted on the chain-1 fork and `balanceOf` matches a direct `cast call` against the same RPC. For plain non-forked Anvil, deploy any ERC-20 and add its address instead.
 8. Serve `tests/fixtures/dapp.html` from localhost, connect through the discovered `io.blaicos.unsafe` EIP-6963 provider, and approve the site. Confirm `window.ethereum` was not replaced if another wallet was already present.
 9. Submit the example `eth_sendTransaction`, approve the extension window, and confirm the returned hash/receipt on Anvil. Repeat once with explicit `gasPrice` to cover legacy signing; the default path covers EIP-1559.
 10. Exercise `personal_sign`, `eth_signTypedData_v4`, `wallet_addEthereumChain`, `wallet_switchEthereumChain`, and `wallet_watchAsset`; approve each request and verify the result in the popup/dapp.
@@ -149,7 +153,7 @@ The full Chrome Web Store submission kit is prepared in [`store/`](store/) and [
 - **Privacy policy** - [`store/PRIVACY.md`](store/PRIVACY.md) plus the hostable [`docs/privacy.html`](docs/privacy.html) (served via GitHub Pages at `https://darkartistry.github.io/unsafe-wallet/privacy.html`).
 - **Data-safety answers** - [`store/DATA-SAFETY.md`](store/DATA-SAFETY.md) for the dashboard's data-use form.
 - **Brand + icons** - [`store/BRAND.md`](store/BRAND.md) (rationale), the manifest icon set `public/icons/icon-{16,32,48,128}.png`, the 128 store icon and promo/marquee tiles in [`store/assets/`](store/assets/). All are generated from `public/icon.svg` via `npm run brand`.
-- **Store screenshots** - [`store/screenshots/`](store/screenshots/): 1280x800 shots of the onboarding hero, key import, wallet balance, add-network, and approval prompts.
+- **Store screenshots** - [`store/screenshots/`](store/screenshots/): 1280x800 shots of the create-wallet backup step, the multi-account switcher, the network switcher with logos, the token list with logos, the live RPC balance, and the onboarding hero.
 
 ### Captain decision required: listed vs unlisted
 
@@ -158,7 +162,7 @@ The authoritative product plan warns that a public wallet branded “UnSafe” a
 ## Security posture and MVP limits
 
 - Warn, do not block: UnSafe does not decide whether an endpoint, chain ID, token, RPC method, or transaction is safe.
-- One raw test key only; no mnemonic, hardware wallet, cloud sync, account recovery, simulation, phishing detection, or production-vault claims.
+- Full BIP-39 HD wallet: multiple accounts, seed-phrase and private-key import, and reveal seed / show private key behind the passphrase, all restorable from your own Secret Recovery Phrase; the remaining limits are no developer-run cloud recovery service, no hardware wallet, no cloud sync, no simulation, no phishing detection, and no production-vault claims.
 - Unlock state is intentionally lost with the offscreen document/browser session.
 - The broad host permission is necessary because the user may configure any RPC hostname. No other destination is compiled into runtime code.
 - Popup values and approval payloads are escaped before rendering.
@@ -167,7 +171,7 @@ The authoritative product plan warns that a public wallet branded “UnSafe” a
 ## Brand, onboarding, and the 3D mascot
 
 - The visual identity is a **voxel brain-hammer** (AI brain + developer's hammer) on a cool graphite/steel palette with a single hazard-amber accent, deliberately distinct from MetaMask. See [`store/BRAND.md`](store/BRAND.md); all marks are generated from one source (`scripts/make-logo.mjs`, `npm run brand`).
-- First install opens an **onboarding hero page** (`onboarding.html`) with the "test keys only" warning, the value proposition, and the key-import flow.
+- First install opens an **onboarding hero page** (`onboarding.html`) with the "test keys only" warning, the value proposition, and the create-or-import wallet setup flow.
 - That hero shows an animated **3D mascot** built with three.js, lazy-loaded and code-split (`dist/mascot.js`) so it never touches the popup or service-worker path; it degrades to the static logo when WebGL is unavailable. Build details and how to swap the model are in [`docs/3d-mascot.md`](docs/3d-mascot.md).
 
 ## Scripts

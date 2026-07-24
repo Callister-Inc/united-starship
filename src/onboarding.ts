@@ -1,12 +1,11 @@
-// Expanded welcome / onboarding tab, opened on first install. This is the roomy
-// hero surface (where MetaMask shows its fox); the 3D mascot lazy-mounts into
-// #mascot-canvas over the static-logo fallback when WebGL is available.
-type ObState = { keyring: { exists: boolean; unlocked: boolean; address: string | null } };
+// Expanded welcome / onboarding tab, opened on first install. This is the roomy hero
+// surface (where MetaMask shows its fox); the 3D mascot lazy-mounts into #mascot-canvas
+// over the static-logo fallback when WebGL is available. The wallet itself is created or
+// imported from the toolbar popup, which carries the full create/backup/confirm flow.
+type ObState = { keyring: { exists: boolean; unlocked: boolean; accounts: { name: string; address: string }[]; address: string | null } };
 
 const app = document.querySelector<HTMLElement>('#app')!;
 const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]!);
-
-let feedback = '';
 
 async function call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   const response = await chrome.runtime.sendMessage({ target: 'BACKGROUND', type: 'UI_REQUEST', method, params }) as {
@@ -25,53 +24,42 @@ const heroHtml = `
 const headHtml = `
   <div class="ob-head">
     <div class="wm"><span>Un</span>Safe Wallet</div>
-    <div class="tag">A guardrail-free Ethereum wallet for local and forked-chain testing.</div>
+    <div class="tag">A full HD wallet for local and forked-chain testing - guardrail-free, test keys only.</div>
   </div>`;
 
 const featsHtml = `
   <div class="ob-feats">
-    <div class="card"><div class="ico">🧩</div><h3>Any network</h3><p>Add any chain ID and RPC host, localhost or a tunnel or a fork. No network allowlist.</p></div>
-    <div class="card"><div class="ico">🛠️</div><h3>Cheats passthrough</h3><p>anvil_*, hardhat_*, tenderly_* and evm_* are forwarded verbatim to your RPC.</p></div>
-    <div class="card"><div class="ico">🔑</div><h3>Test keys only</h3><p>One key, encrypted on-device. No seed phrase, no recovery, no analytics.</p></div>
+    <div class="card"><div class="ico">🔑</div><h3>HD wallet, many accounts</h3><p>A BIP-39 Secret Recovery Phrase, add-account derivation, and import by seed or private key - encrypted on-device with AES-256-GCM.</p></div>
+    <div class="card"><div class="ico">🌐</div><h3>Networks &amp; tokens</h3><p>One-click common networks and tokens with logos, plus add any custom chain, fork RPC, or ERC-20. No allowlist.</p></div>
+    <div class="card"><div class="ico">🛠️</div><h3>Guardrail-free</h3><p>anvil_*, hardhat_*, tenderly_* and evm_* are forwarded verbatim to your RPC. No blocklists, no simulation, no telemetry.</p></div>
   </div>`;
 
-function importCard(): string {
+function startCard(): string {
   return `
-    ${feedback ? `<div class="error">${escapeHtml(feedback)}</div>` : ''}
     <div class="card ob-import">
-      <h2>Import a test key to begin</h2>
-      <form id="import-form" class="stack">
-        <label>Test private key<input name="privateKey" type="password" autocomplete="off" required placeholder="0x… (an Anvil/Foundry test key)" /></label>
-        <label>Passphrase <span class="dim">min 8 characters</span><input name="passphrase" type="password" minlength="8" required autocomplete="new-password" placeholder="Encrypts the key on this device" /></label>
-        <button>Import and unlock</button>
-      </form>
-      <p class="muted dim" style="margin:12px 0 0">The key is encrypted locally with AES-256-GCM (PBKDF2, 310k rounds). The decrypted key lives only in an offscreen document's memory and is never transmitted.</p>
+      <h2>Get started</h2>
+      <p class="muted" style="margin:0 0 6px">Open <b>UnSafe Wallet</b> from your browser toolbar, then:</p>
+      <ul class="ob-steps">
+        <li><b>Create a new wallet</b> - generate a 12- or 24-word Secret Recovery Phrase, back it up, and confirm.</li>
+        <li><b>Import an existing wallet</b> - restore from a Secret Recovery Phrase, or import a single account by private key (the Anvil/Foundry test-key path).</li>
+      </ul>
+      <p class="muted dim" style="margin:12px 0 0">Your phrase and keys are encrypted locally (PBKDF2, 310k rounds) and the decrypted material lives only in an offscreen document's memory. Nothing is ever transmitted.</p>
     </div>`;
 }
 
-function doneCard(address: string | null): string {
+function doneCard(current: ObState): string {
   return `
     <div class="card">
       <div class="ob-done">
         <div class="chk">✓</div>
-        <strong>You're set up</strong>
-        <p class="muted">Open <b>UnSafe Wallet</b> from your browser toolbar to manage networks, watch tokens, and connect to a dapp.</p>
-        ${address ? `<p class="address">${escapeHtml(address)}</p>` : ''}
+        <strong>Your wallet is ready</strong>
+        <p class="muted">Open <b>UnSafe Wallet</b> from your toolbar to manage accounts, switch networks, watch tokens, and connect to a dapp.</p>
+        ${current.keyring.address ? `<p class="address">${escapeHtml(current.keyring.accounts[0]?.name ?? 'Account')} · ${escapeHtml(current.keyring.address)}</p>` : ''}
       </div>
     </div>`;
 }
 
 const footHtml = `<p class="ob-foot muted dim">Open source and MIT licensed. UnSafe Wallet coexists with MetaMask via EIP-6963; it never replaces it.</p>`;
-
-function bind() {
-  document.querySelector<HTMLFormElement>('#import-form')?.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const values = new FormData(event.currentTarget as HTMLFormElement);
-    void call('KEYRING_IMPORT', { privateKey: values.get('privateKey'), passphrase: values.get('passphrase') })
-      .then(() => { feedback = ''; void render(); })
-      .catch((error: Error) => { feedback = error.message; void render(); });
-  });
-}
 
 // Lazy-mount the 3D mascot over the static-logo fallback when WebGL is available.
 function mountMascot() {
@@ -89,8 +77,7 @@ function mountMascot() {
 async function render() {
   try {
     const state = await call<ObState>('GET_STATE');
-    app.innerHTML = `<div class="app-enter">${heroHtml}${headHtml}${featsHtml}${state.keyring.exists ? doneCard(state.keyring.address) : importCard()}${footHtml}</div>`;
-    bind();
+    app.innerHTML = `<div class="app-enter">${heroHtml}${headHtml}${featsHtml}${state.keyring.exists ? doneCard(state) : startCard()}${footHtml}</div>`;
     mountMascot();
   } catch (error) {
     app.innerHTML = `${heroHtml}${headHtml}<div class="error">${escapeHtml(error instanceof Error ? error.message : error)}</div>`;

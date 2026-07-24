@@ -9,31 +9,125 @@ import {
 } from 'viem';
 import { describe, expect, it } from 'vitest';
 import {
-  decryptPrivateKey,
-  encryptPrivateKey,
+  assertValidMnemonic,
+  deriveKey,
+  generateSeedPhrase,
+  isValidMnemonic,
   keyAddress,
+  mnemonicAddress,
+  mnemonicPrivateKey,
+  normalizeMnemonic,
+  openVault,
+  resolveAccounts,
+  sealVault,
   signPersonalMessage,
   signTransaction,
   signTypedData,
+  type LegacyVault,
+  type VaultSecret,
 } from '../src/keyring';
 
-// Anvil's first deterministic account for the default "test ... junk" mnemonic.
+// Anvil's default deterministic mnemonic and its first derived account.
+const ANVIL_MNEMONIC = 'test test test test test test test test test test test junk';
 const ANVIL_PRIVATE_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80' as Hex;
 const ANVIL_ADDRESS = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266' as Hex;
+const ANVIL_ADDRESS_1 = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' as Hex;
 
-describe('offscreen keyring core', () => {
-  it('encrypts at rest with AES-GCM and decrypts only with the passphrase', async () => {
-    const vault = await encryptPrivateKey(ANVIL_PRIVATE_KEY, 'anvil-only-passphrase');
-    expect(vault.address).toBe(ANVIL_ADDRESS);
-    expect(vault.ciphertext).not.toContain(ANVIL_PRIVATE_KEY.slice(2));
-    await expect(decryptPrivateKey(vault, 'anvil-only-passphrase')).resolves.toBe(ANVIL_PRIVATE_KEY);
-    await expect(decryptPrivateKey(vault, 'wrong-passphrase')).rejects.toThrow('Wrong passphrase');
+describe('mnemonics and HD derivation', () => {
+  it('generates valid 12- and 24-word phrases', () => {
+    const twelve = generateSeedPhrase(12);
+    const twentyFour = generateSeedPhrase(24);
+    expect(twelve.split(' ')).toHaveLength(12);
+    expect(twentyFour.split(' ')).toHaveLength(24);
+    expect(isValidMnemonic(twelve)).toBe(true);
+    expect(isValidMnemonic(twentyFour)).toBe(true);
   });
 
-  it('derives Anvil deterministic account zero', () => {
-    expect(keyAddress(ANVIL_PRIVATE_KEY)).toBe(ANVIL_ADDRESS);
+  it('rejects bad-checksum and non-wordlist phrases (viem alone would silently derive a wrong wallet)', () => {
+    expect(isValidMnemonic(ANVIL_MNEMONIC)).toBe(true);
+    // valid wordlist words but wrong BIP-39 checksum
+    expect(isValidMnemonic('test test test test test test test test test test test zoo')).toBe(false);
+    // a non-wordlist word
+    expect(isValidMnemonic('test test test test test test test test test test test zzzz')).toBe(false);
+    expect(() => assertValidMnemonic('not a real seed phrase at all here friend')).toThrow(/not valid/);
   });
 
+  it('normalizes whitespace and case before validating', () => {
+    expect(normalizeMnemonic('  Test   TEST\ttest\n' + 'test test test test test test test test junk ')).toBe(ANVIL_MNEMONIC);
+    expect(isValidMnemonic('  TEST test test test test test test test test test test JUNK ')).toBe(true);
+  });
+
+  it('derives the standard m/44\'/60\'/0\'/0/index path (matches Anvil)', () => {
+    expect(mnemonicAddress(ANVIL_MNEMONIC, 0)).toBe(ANVIL_ADDRESS);
+    expect(mnemonicAddress(ANVIL_MNEMONIC, 1)).toBe(ANVIL_ADDRESS_1);
+    expect(keyAddress(mnemonicPrivateKey(ANVIL_MNEMONIC, 0))).toBe(ANVIL_ADDRESS);
+    expect(mnemonicPrivateKey(ANVIL_MNEMONIC, 0)).toBe(ANVIL_PRIVATE_KEY);
+  });
+});
+
+describe('vault sealing and account resolution', () => {
+  it('seals and reopens a v2 vault, and rejects the wrong passphrase', async () => {
+    const secret: VaultSecret = { mnemonic: ANVIL_MNEMONIC, hdIndices: [0, 1], importedKeys: [] };
+    const { vault } = await sealVault(secret, 'correct horse battery');
+    expect(vault.version).toBe(2);
+    expect(vault.ciphertext).not.toContain('junk');
+    const opened = await openVault(vault, 'correct horse battery');
+    expect(opened.secret.mnemonic).toBe(ANVIL_MNEMONIC);
+    expect(opened.secret.hdIndices).toEqual([0, 1]);
+    await expect(openVault(vault, 'wrong passphrase')).rejects.toThrow('Wrong passphrase');
+  });
+
+  it('resolves HD + imported accounts to addresses and signing keys', () => {
+    const secret: VaultSecret = {
+      mnemonic: ANVIL_MNEMONIC,
+      hdIndices: [0, 1],
+      // Anvil account #2's key - a distinct standalone account alongside the HD accounts
+      importedKeys: ['0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a' as Hex],
+    };
+    const { descriptors, keys } = resolveAccounts(secret);
+    expect(descriptors).toHaveLength(3);
+    expect(descriptors.map((d) => d.type)).toEqual(['hd', 'hd', 'imported']);
+    expect(descriptors.map((d) => d.address)).toEqual([
+      ANVIL_ADDRESS,
+      ANVIL_ADDRESS_1,
+      '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC',
+    ]);
+    expect(keys.get(ANVIL_ADDRESS.toLowerCase())).toBe(ANVIL_PRIVATE_KEY);
+    expect(keys.size).toBe(3);
+  });
+
+  it('requires a passphrase of at least 8 characters', async () => {
+    await expect(sealVault({ mnemonic: null, hdIndices: [], importedKeys: [ANVIL_PRIVATE_KEY] }, 'short')).rejects.toThrow(/at least 8/);
+  });
+});
+
+describe('legacy v1 vault migration', () => {
+  // Reconstruct a real UnSafe Wallet 0.1 single-key vault to prove migrate-on-unlock,
+  // so an install created by PR #2 does not crash on the captain's next unlock.
+  async function makeLegacyVault(privateKey: Hex, passphrase: string): Promise<LegacyVault> {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveKey(passphrase, salt);
+    const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(privateKey));
+    const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+    return { version: 1, address: ANVIL_ADDRESS, salt: b64(salt), iv: b64(iv), ciphertext: b64(new Uint8Array(ciphertext)) };
+  }
+
+  it('migrates a v1 single-key vault into a v2 imported account', async () => {
+    const legacy = await makeLegacyVault(ANVIL_PRIVATE_KEY, 'legacy-passphrase');
+    const opened = await openVault(legacy, 'legacy-passphrase');
+    expect(opened.migrated).toBe(true);
+    expect(opened.vault.version).toBe(2);
+    expect(opened.secret).toEqual({ mnemonic: null, hdIndices: [], importedKeys: [ANVIL_PRIVATE_KEY] });
+    const { descriptors } = resolveAccounts(opened.secret);
+    expect(descriptors).toEqual([{ type: 'imported', address: ANVIL_ADDRESS }]);
+    // the migrated v2 vault reopens under the same passphrase
+    await expect(openVault(opened.vault, 'legacy-passphrase')).resolves.toMatchObject({ migrated: false });
+    await expect(openVault(legacy, 'nope')).rejects.toThrow('Wrong passphrase');
+  });
+});
+
+describe('signing (unchanged crypto core)', () => {
   it('signs and recovers an EIP-1559 transaction for Anvil', async () => {
     const raw = await signTransaction(ANVIL_PRIVATE_KEY, {
       chainId: 31337,
@@ -69,24 +163,15 @@ describe('offscreen keyring core', () => {
     await expect(recoverMessageAddress({ message: { raw: data }, signature })).resolves.toBe(ANVIL_ADDRESS);
   });
 
-  it('signs eth_signTypedData_v4 data and recovers the Anvil account', async () => {
+  it('signs eth_signTypedData_v4 data derived from the seed and recovers the account', async () => {
+    const privateKey = mnemonicPrivateKey(ANVIL_MNEMONIC, 0);
     const typedData = {
-      domain: {
-        name: 'UnSafe Wallet',
-        version: '1',
-        chainId: 31337,
-        verifyingContract: '0x000000000000000000000000000000000000dEaD',
-      },
-      types: {
-        ForkAction: [
-          { name: 'method', type: 'string' },
-          { name: 'amount', type: 'uint256' },
-        ],
-      },
+      domain: { name: 'UnSafe Wallet', version: '1', chainId: 31337, verifyingContract: '0x000000000000000000000000000000000000dEaD' },
+      types: { ForkAction: [{ name: 'method', type: 'string' }, { name: 'amount', type: 'uint256' }] },
       primaryType: 'ForkAction',
       message: { method: 'anvil_setBalance', amount: 10n ** 18n },
     } as const;
-    const signature = await signTypedData(ANVIL_PRIVATE_KEY, typedData);
+    const signature = await signTypedData(privateKey, typedData);
     await expect(recoverTypedDataAddress({ ...typedData, signature })).resolves.toBe(ANVIL_ADDRESS);
   });
 });

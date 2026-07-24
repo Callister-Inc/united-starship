@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "UnSafe Wallet",
   "version": "0.1.0",
-  "description": "A test-key Ethereum wallet that trusts your configured fork RPC.",
+  "description": "Guardrail-free HD Ethereum wallet for local and forked-chain testing - seed phrase, many accounts, any network. Test keys only.",
   "minimum_chrome_version": "109",
   "permissions": ["storage", "offscreen"],
   "host_permissions": ["<all_urls>"],

@@ -4,7 +4,7 @@ Dashboard-ready answers for the Chrome Web Store "Privacy practices" and data-us
 
 In the Chrome Web Store sense, "collect" means transmitting user data off the user's device to the developer or a third party.
 By that definition, UnSafe Wallet collects nothing.
-All of the extension's data (the encrypted private-key vault, configured networks, added tokens, and per-site permissions) is stored locally in chrome.storage.local on the user's own device and is never transmitted to the developer or to any third party.
+All of the extension's data (the encrypted vault - the Secret Recovery Phrase and any imported private keys - plus configured networks, added tokens, and per-site permissions) is stored locally in chrome.storage.local on the user's own device and is never transmitted to the developer or to any third party.
 The extension's only runtime network egress is JSON-RPC requests to an RPC endpoint the user configures themselves.
 
 ## Data category answers
@@ -13,7 +13,7 @@ For each standard category, the question is whether the extension collects or tr
 
 - Personally identifiable information (name, email, address, ID, etc.): NOT collected, NOT transmitted.
 - Financial and payment information: NOT collected, NOT transmitted. The extension has no payment flow; it signs transactions locally and submits them only to the user's configured RPC.
-- Authentication information (passwords, credentials, keys): NOT collected, NOT transmitted. The single imported private key is encrypted at rest locally (AES-256-GCM) and never leaves the device; the passphrase is used only locally to derive the decryption key and is never stored or sent.
+- Authentication information (passwords, credentials, keys): NOT collected, NOT transmitted. The Secret Recovery Phrase and any imported private keys are encrypted at rest locally (AES-256-GCM) and never leave the device; the passphrase is used only locally to derive the decryption key and is never stored or sent.
 - Personal communications (emails, messages, etc.): NOT collected, NOT transmitted.
 - Location: NOT collected, NOT transmitted.
 - Web history: NOT collected, NOT transmitted. The extension stores the site origins the user explicitly connects to, but only locally on the device, and never transmits them.
@@ -35,6 +35,6 @@ The extension does not force or guarantee TLS on that connection because the des
 
 ## Encryption at rest
 
-The single imported private key is stored encrypted at rest on the user's device using AES-256-GCM, with the encryption key derived by PBKDF2-SHA-256 (310,000 iterations) from a user-chosen passphrase.
+The Secret Recovery Phrase and any imported private keys are stored encrypted at rest on the user's device using AES-256-GCM, with the encryption key derived by PBKDF2-SHA-256 (310,000 iterations) from a user-chosen passphrase.
 The encrypted vault is never transmitted.
 The user's networks, tokens, and site permissions are stored locally as ordinary (unencrypted) data in chrome.storage.local and are likewise never transmitted.

@@ -19,15 +19,16 @@ Developer Tools
 
 UnSafe Wallet is a guardrail-free Ethereum developer wallet for local and forked EVM chains.
 It is a from-scratch Manifest V3 Chrome extension built for testing against chains you run yourself: Anvil, Foundry/Forge, Hardhat, Tenderly, and other mainnet or testnet forks.
-It trusts the JSON-RPC endpoint you configure, signs with a private key you explicitly import, and never substitutes hosted data or applies mainnet address, network, or token blocklists.
+It trusts the JSON-RPC endpoint you configure, signs with keys you create or import - a BIP-39 HD wallet or standalone test keys - and never substitutes hosted data or applies mainnet address, network, or token blocklists.
 
 This is a developer tool, not a consumer wallet, and not a MetaMask replacement.
 
 ### What it does
 
 - Exposes a standard EIP-1193 provider and announces itself for EIP-6963 discovery as "UnSafe Wallet" (rdns io.blaicos.unsafe), with isMetaMask=false and isUnsafeWallet=true.
+- Manages keys as a full BIP-39 HD wallet: create a new wallet with a 12- or 24-word Secret Recovery Phrase, add multiple accounts, import an existing HD wallet by Secret Recovery Phrase or a standalone account by private key, and reveal the Secret Recovery Phrase or show an account's private key behind your passphrase.
 - Forwards RPC methods verbatim to your configured endpoint, including developer and cheat methods such as anvil_*, hardhat_*, tenderly_*, and evm_*.
-- Lets you add any HTTP or HTTPS RPC, any chain ID (duplicates allowed, no reserved mainnet), and any ERC-20 token address. There is no known-network, known-token, phishing, or address blocklist.
+- Ships a bundled catalog of common EVM networks and ERC-20 tokens (with locally bundled logos, no remote asset fetch), and lets you add any HTTP or HTTPS RPC, any chain ID (duplicates allowed, no reserved mainnet), and any ERC-20 token address. There is no known-network, known-token, phishing, or address blocklist.
 - Reads native balances (eth_getBalance) and ERC-20 balances (balanceOf) only from your active configured RPC, even when the chain ID is 0x1. There is no hosted balance or price API.
 - Signs transactions (EIP-1559 and legacy) and messages (personal_sign, eth_signTypedData_v4) against whatever chain you have selected.
 - Requires an explicit in-extension approval for every connection, network change, token add, transaction, and message, and lets you revoke connected sites from the popup.
@@ -38,7 +39,8 @@ MetaMask is a consumer wallet.
 Its job is to protect ordinary users holding real funds, so it is built around consumer-safety rails: it warns on or restricts unusual custom networks, it does not exist to pass arbitrary anvil_* or tenderly_* cheat RPCs straight through to your node, it layers on phishing, allowance, and scam guardrails, and it is not designed for rapidly adding and discarding throwaway networks and tokens against a fork.
 Those rails are exactly right for a consumer wallet, and exactly the friction a protocol developer hits when testing against a local or forked chain.
 
-UnSafe Wallet deliberately removes those rails, for testing only.
+UnSafe Wallet is a full-featured wallet in its own right: a BIP-39 HD wallet with multiple accounts, import by Secret Recovery Phrase or by private key, a network switcher over a bundled catalog of common EVM networks, and a bundled token catalog.
+What sets it apart from MetaMask is not a shorter feature list but the deliberate removal of consumer-safety rails, for testing only.
 It passes your configured RPC through verbatim (including cheat and dev methods), it lets you add any network and any token without a blocklist, and it will sign against any chain you select.
 The trade-off is stated plainly and permanently: a prominent red warning banner reading "UnSafe - test keys only. Never fund this wallet." is shown on every popup and approval screen, because removing the guardrails is only safe when the key is worthless.
 
@@ -51,14 +53,15 @@ By default it only claims window.ethereum when no other provider is present, so 
 - No analytics, no telemetry, no tracking.
 - No price, portfolio, token-list, phishing, scam-scoring, or simulation service.
 - No hosted wallet API and no external detection service. Approval screens state this literally: "UnSafe warns but does not simulate, block, score, or send this request to any external detection service."
-- No mnemonic or HD wallet, no hardware wallet, no cloud sync, and no account recovery.
+- No hardware wallet, no cloud sync, and no developer-run cloud recovery service (your own Secret Recovery Phrase restores the wallet).
 
 ### Keys and storage
 
-You import exactly one raw private key.
-It is encrypted with AES-256-GCM using a key derived by PBKDF2-SHA-256 with 310,000 iterations from a passphrase you choose (minimum 8 characters).
+You either create a new BIP-39 HD wallet (a 12- or 24-word Secret Recovery Phrase) or import one by Secret Recovery Phrase, and you can also import standalone accounts by private key.
+The Secret Recovery Phrase and any imported private keys are held in one vault encrypted with AES-256-GCM, using a key derived by PBKDF2-SHA-256 with 310,000 iterations from a passphrase you choose (minimum 8 characters).
 The encrypted vault is stored only in chrome.storage.local on your own device and is never transmitted.
-The decrypted key exists only in the ephemeral memory of an offscreen document, never in the service worker, and is lost when the browser session ends.
+The decrypted seed and private keys exist only in the ephemeral memory of an offscreen document, never in the service worker, and are lost when the browser session ends.
+Public account metadata (account names and addresses, and which account is active), plus your networks, tokens, and per-site permissions, are stored as ordinary local data in the same chrome.storage.local; only the vault is encrypted, and none of it is transmitted.
 
 ### Network egress
 
@@ -70,7 +73,7 @@ Open source (MIT): https://github.com/DarkArtistry/unsafe-wallet
 ## Single-purpose statement
 
 UnSafe Wallet has a single purpose: it is a developer wallet for testing against local and forked EVM chains through user-configured JSON-RPC endpoints.
-Everything it does serves that purpose: it exposes a standard EIP-1193 / EIP-6963 provider to dapps you connect, forwards RPC calls (including developer cheat methods) verbatim to the endpoint you configure, lets you add arbitrary test networks and tokens, and signs transactions and messages with a single explicitly imported test key.
+Everything it does serves that purpose: it exposes a standard EIP-1193 / EIP-6963 provider to dapps you connect, forwards RPC calls (including developer cheat methods) verbatim to the endpoint you configure, lets you add arbitrary test networks and tokens, and signs transactions and messages with the test keys you create or import.
 It is not a consumer wallet and is intended to hold only disposable test keys.
 
 ## Permission justifications
@@ -79,14 +82,14 @@ Paste each block into the matching per-item field in the dashboard.
 
 ### storage
 
-The extension persists its state locally with chrome.storage.local: the AES-256-GCM encrypted private-key vault, plus the user's configured networks, added tokens, and per-site connection permissions.
-This is required so the wallet retains the user's setup and encrypted key between sessions on the same device.
+The extension persists its state locally with chrome.storage.local: the AES-256-GCM encrypted vault (the HD wallet's Secret Recovery Phrase and any imported private keys), plus the user's configured networks, added tokens, and per-site connection permissions.
+This is required so the wallet retains the user's setup and encrypted vault between sessions on the same device.
 None of this data is transmitted anywhere; it stays on the user's machine.
 
 ### offscreen
 
-The extension hosts the decrypted private key and all signing operations in an offscreen document so the raw key never lives in the service worker.
-An offscreen document has no chrome.storage access, so the service worker owns the encrypted vault and passes it to the offscreen document by message only when the user unlocks; the decrypted key then exists only in the offscreen document's ephemeral memory and is discarded when the session ends.
+The extension hosts the decrypted seed and private keys and all signing operations in an offscreen document so the raw secrets never live in the service worker.
+An offscreen document has no chrome.storage access, so the service worker owns the encrypted vault and passes it to the offscreen document by message only when the user unlocks; the decrypted seed and keys then exist only in the offscreen document's ephemeral memory and are discarded when the session ends.
 The offscreen permission is required to create that isolated signing context.
 
 ### host permission: <all_urls>
@@ -104,13 +107,13 @@ The scripts only expose the provider and relay messages; they do not read or exf
 ## Notes for reviewer
 
 The single legitimate purpose is local and forked EVM chain development.
-The extension's design intent is that the imported key is a throwaway test key (for example, one of Anvil's deterministic accounts), which is why every popup and approval screen carries a permanent, prominent red "test keys only / never fund" warning.
+The extension's design intent is that every key it holds is a throwaway test key (for example, one of Anvil's deterministic accounts, or a Secret Recovery Phrase generated only for testing), which is why every popup and approval screen carries a permanent, prominent red "test keys only / never fund" warning.
 
 Distribution note: the project's own README flags that a public wallet branded "UnSafe" and able to sign chain-1 transactions may warrant an unlisted listing; the maintainers plan to decide listed vs unlisted before submission.
 
 Code-verification notes and minor discrepancies found while writing this copy:
 
-- Encryption scope: only the private-key vault is encrypted (AES-256-GCM). The user's networks, tokens, and site permissions are stored in chrome.storage.local as plaintext JSON. All of it is local and none of it is transmitted, but the copy is careful to say only the key vault is encrypted, not "all local data."
+- Encryption scope: only the vault (the Secret Recovery Phrase and any imported private keys) is encrypted (AES-256-GCM). The user's public account metadata, networks, tokens, and site permissions are stored in chrome.storage.local as plaintext JSON. All of it is local and none of it is transmitted, but the copy is careful to say only the vault is encrypted, not "all local data."
 - window.ethereum: the internally supplied fact said the provider claims window.ethereum "only when no other provider is present." The code additionally supports an opt-in override: if the user sets localStorage['unsafe-wallet:legacy-provider']='true', the provider will claim the legacy window.ethereum slot on the next page load even when another provider exists. The listing reflects the default (claim only when absent) and discloses the opt-in.
 - On-screen banner: the warning banner in popup.html, approval.html, and onboarding.html reads "UnSafe - test keys only. Never fund this wallet." with a plain hyphen, matching this copy.
 - The approval-screen sentence quoted in this listing ("UnSafe warns but does not simulate, block, score, or send this request to any external detection service.") is reproduced verbatim from src/approval.ts.
