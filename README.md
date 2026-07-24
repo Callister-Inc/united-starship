@@ -6,6 +6,24 @@ UnSafe Wallet is blAIcos's guardrail-free Ethereum developer wallet. It is a fro
 
 This is an MVP, not a consumer wallet or a MetaMask replacement.
 
+## Why UnSafe Wallet (and why it's distinct from MetaMask)
+
+MetaMask is a consumer wallet.
+Its job is to protect ordinary users holding real funds, so it is built around consumer-safety rails: it warns on or restricts unusual custom networks, it does not exist to pass arbitrary `anvil_*` or `tenderly_*` cheat RPCs straight through to your node, it layers on phishing, allowance, and scam guardrails, and it is not designed for rapidly adding and discarding throwaway networks and tokens against a fork.
+Those rails are exactly right for a consumer wallet, and exactly the friction a protocol developer hits when testing against a local or forked chain (blAIcos forks, Anvil, Foundry, Tenderly).
+
+UnSafe Wallet deliberately removes those rails, for testing only:
+
+- **Verbatim configured-RPC passthrough**, cheat methods included (`anvil_*`, `hardhat_*`, `tenderly_*`, `evm_*`).
+- **Add any network and any token** - any chain ID (duplicates allowed, no reserved mainnet), any HTTP(S) RPC host, any ERC-20 address. No allowlist, no blocklist.
+- **Sign against any chain** you select, with balances read straight from your RPC (no hosted balance/price API, even on chain 1).
+
+The trade-off is stated plainly and permanently: a prominent hazard-amber banner reading **"UnSafe - test keys only. Never fund this wallet."** is shown on every popup and approval screen, because removing the guardrails is only safe when the key is worthless.
+
+Be explicit about the danger - the name says it. Because it removes those protections, UnSafe Wallet **must never hold a real private key or real funds**.
+It is not a consumer wallet.
+By default it only claims `window.ethereum` when no other provider is present, so it **coexists with MetaMask through EIP-6963** (`io.blaicos.unsafe`, `isMetaMask: false`) rather than replacing it. The provider is always reachable as `window.unsafeEthereum`.
+
 ## What this cut proves
 
 - EIP-1193 `request`, event listeners, standard error codes, and opt-in legacy `window.ethereum` injection.
@@ -123,14 +141,15 @@ npm run package
 
 This creates `artifacts/unsafe-wallet-0.1.0.zip` containing only the bundled MV3 extension. Production output contains no remote scripts, `eval`, source-map fetches, or CDN assets.
 
-Before submission, prepare and review:
+### Store submission assets
 
-- 128×128 store icon (the extension icon is included, but should receive a final brand pass).
-- At least one store screenshot and any desired promotional tile in the dimensions currently required by the Chrome Web Store dashboard.
-- Short and detailed single-purpose descriptions centered on mainnet-fork development.
-- A privacy disclosure/policy explaining local encrypted key storage, configured-RPC egress, broad host permission, and zero analytics.
-- Permission justifications for `storage`, `offscreen`, `<all_urls>`, and content-script page access.
-- Support/contact URL and final version/release notes.
+The full Chrome Web Store submission kit is prepared in [`store/`](store/) and [`docs/`](docs/); the maintainer's remaining step is a guided dashboard flow (see the submission runbook noted below):
+
+- **Listing copy** - [`store/LISTING.md`](store/LISTING.md): name, <=132-char summary, Developer Tools category, full description (with the "why UnSafe vs MetaMask" narrative above), single-purpose statement, and paste-ready justifications for every permission and host permission.
+- **Privacy policy** - [`store/PRIVACY.md`](store/PRIVACY.md) plus the hostable [`docs/privacy.html`](docs/privacy.html) (served via GitHub Pages at `https://darkartistry.github.io/unsafe-wallet/privacy.html`).
+- **Data-safety answers** - [`store/DATA-SAFETY.md`](store/DATA-SAFETY.md) for the dashboard's data-use form.
+- **Brand + icons** - [`store/BRAND.md`](store/BRAND.md) (rationale), the manifest icon set `public/icons/icon-{16,32,48,128}.png`, the 128 store icon and promo/marquee tiles in [`store/assets/`](store/assets/). All are generated from `public/icon.svg` via `npm run brand`.
+- **Store screenshots** - [`store/screenshots/`](store/screenshots/): 1280x800 shots of the onboarding hero, key import, wallet balance, add-network, and approval prompts.
 
 ### Captain decision required: listed vs unlisted
 
@@ -145,12 +164,19 @@ The authoritative product plan warns that a public wallet branded “UnSafe” a
 - Popup values and approval payloads are escaped before rendering.
 - A service-worker restart can expire an in-flight approval. The dapp receives an error or times out and should retry; durable approval recovery belongs to the hardening phase.
 
+## Brand, onboarding, and the 3D mascot
+
+- The visual identity is a **voxel brain-hammer** (AI brain + developer's hammer) on a cool graphite/steel palette with a single hazard-amber accent, deliberately distinct from MetaMask. See [`store/BRAND.md`](store/BRAND.md); all marks are generated from one source (`scripts/make-logo.mjs`, `npm run brand`).
+- First install opens an **onboarding hero page** (`onboarding.html`) with the "test keys only" warning, the value proposition, and the key-import flow.
+- That hero shows an animated **3D mascot** built with three.js, lazy-loaded and code-split (`dist/mascot.js`) so it never touches the popup or service-worker path; it degrades to the static logo when WebGL is unavailable. Build details and how to swap the model are in [`docs/3d-mascot.md`](docs/3d-mascot.md).
+
 ## Scripts
 
-- `npm run dev` — watch build into `dist/`
-- `npm run typecheck` — strict TypeScript check
-- `npm test` — unit tests, including arbitrary-method proxy forwarding
-- `npm run check` — typecheck, tests, and production build
-- `npm run package` — production build and Web Store zip
+- `npm run dev` - watch build into `dist/`
+- `npm run typecheck` - strict TypeScript check
+- `npm test` - unit tests, including arbitrary-method proxy forwarding and the offscreen storage-isolation guard
+- `npm run check` - typecheck, tests, and production build
+- `npm run package` - production build and Web Store zip
+- `npm run brand` - regenerate the logo/icon/promo SVGs from `scripts/make-logo.mjs`
 
 MIT licensed. See [LICENSE](LICENSE).

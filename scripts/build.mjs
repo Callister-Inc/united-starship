@@ -14,6 +14,7 @@ await Promise.all([
   cp(resolve(root, 'public/popup.html'), resolve(outdir, 'popup.html')),
   cp(resolve(root, 'public/approval.html'), resolve(outdir, 'approval.html')),
   cp(resolve(root, 'public/offscreen.html'), resolve(outdir, 'offscreen.html')),
+  cp(resolve(root, 'public/onboarding.html'), resolve(outdir, 'onboarding.html')),
   cp(resolve(root, 'public/styles.css'), resolve(outdir, 'styles.css')),
   cp(resolve(root, 'public/icons'), resolve(outdir, 'icons'), { recursive: true }),
 ]);
@@ -26,6 +27,10 @@ const options = {
     offscreen: resolve(root, 'src/offscreen.ts'),
     popup: resolve(root, 'src/popup.ts'),
     approval: resolve(root, 'src/approval.ts'),
+    onboarding: resolve(root, 'src/onboarding.ts'),
+    // three.js is heavy: keep it in its own lazy-loaded chunk, never pulled into
+    // the popup/service-worker critical path. onboarding.ts injects it on demand.
+    mascot: resolve(root, 'src/mascot.ts'),
   },
   bundle: true,
   outdir,

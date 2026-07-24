@@ -14,6 +14,7 @@ import {
 } from './shared';
 import { probeToken, readTokenBalance } from './token';
 import { classifyProviderMethod } from './provider-router';
+import type { EncryptedVault } from './keyring';
 
 type ApprovalResolution = { resolve: (approved: boolean) => void; windowId?: number };
 const approvalResolvers = new Map<string, ApprovalResolution>();
@@ -70,7 +71,11 @@ async function keyring<T = unknown>(type: string, payload: Record<string, unknow
 }
 
 async function keyringStatus(): Promise<{ exists: boolean; unlocked: boolean; address: Hex | null }> {
-  return keyring('KEYRING_STATUS');
+  // The service worker owns the encrypted vault; the offscreen document only knows whether
+  // a decrypted key is currently held in its memory. Offscreen has no chrome.storage access.
+  const { keyringVault } = await chrome.storage.local.get(STORAGE_KEYS.vault) as { keyringVault?: EncryptedVault };
+  const { unlocked } = await keyring<{ unlocked: boolean }>('KEYRING_STATUS');
+  return { exists: Boolean(keyringVault), unlocked, address: keyringVault?.address ?? null };
 }
 
 async function broadcast(event: 'chainChanged' | 'accountsChanged' | 'connect' | 'disconnect', data: unknown): Promise<void> {
@@ -327,12 +332,15 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
   switch (method) {
     case 'GET_STATE': return getUiState();
     case 'KEYRING_IMPORT': {
-      const result = await keyring<{ address: Hex }>('KEYRING_IMPORT', params);
-      await broadcast('accountsChanged', [result.address]);
-      return result;
+      const { vault, address } = await keyring<{ vault: EncryptedVault; address: Hex }>('KEYRING_IMPORT', params);
+      await chrome.storage.local.set({ [STORAGE_KEYS.vault]: vault });
+      await broadcast('accountsChanged', [address]);
+      return { address };
     }
     case 'KEYRING_UNLOCK': {
-      const result = await keyring<{ address: Hex }>('KEYRING_UNLOCK', params);
+      const { keyringVault } = await chrome.storage.local.get(STORAGE_KEYS.vault) as { keyringVault?: EncryptedVault };
+      if (!keyringVault) throw new Error('No key has been imported');
+      const result = await keyring<{ address: Hex }>('KEYRING_UNLOCK', { vault: keyringVault, passphrase: params.passphrase });
       await broadcast('accountsChanged', [result.address]);
       return result;
     }
@@ -369,7 +377,12 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
   }
 }
 
-chrome.runtime.onInstalled.addListener(() => { void ensureState(); });
+chrome.runtime.onInstalled.addListener((details) => {
+  void ensureState();
+  if (details.reason === 'install') {
+    void chrome.tabs.create({ url: chrome.runtime.getURL('onboarding.html') }).catch(() => undefined);
+  }
+});
 void ensureState();
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
