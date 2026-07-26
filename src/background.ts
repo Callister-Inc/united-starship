@@ -35,6 +35,7 @@ import {
   feeCeiling,
   formatAmount,
   maxSendableNative,
+  normalizeAddress,
   normalizeRecipient,
   parseAmount,
   parseTokenCount,
@@ -45,7 +46,20 @@ import {
   type SendQuote,
   type SendRecord,
 } from './send';
-import { readErc1155Balance } from './nfts';
+import {
+  DEFAULT_NFT_CHUNK_SIZE,
+  METADATA_BUDGET,
+  confirmOwnership,
+  nftItemId,
+  readErc1155Balance,
+  readTokenArt,
+  resolveManualNft,
+  scanNfts,
+  sortNftItems,
+  type NftItem,
+  type NftScanRecord,
+  type NftStandard,
+} from './nfts';
 import type { AccountMeta } from './shared';
 import type { AccountDescriptor, EncryptedVault } from './keyring';
 
@@ -656,6 +670,243 @@ async function refreshApprovalRow(id: string): Promise<ApprovalScanRecord | null
   return patchApprovalRecord(key, (current) => ({ ...current, rows: current.rows.map((entry) => entry.id === id ? refreshed : entry) }));
 }
 
+// --- NFTs -----------------------------------------------------------------
+// Same shape as the approvals inspector, and for the same reason: no hosted NFT indexer
+// covers a local chain or a private fork, so holdings are discovered by sweeping incoming
+// transfer logs on the configured RPC and then confirmed with a live ownerOf / balanceOf.
+// The sweep runs detached from the popup and writes progress into chrome.storage.local.
+//
+// Manually added items are kept in their own list so a rescan (or a scan that starts after
+// the mint block) never loses them; they are re-confirmed on chain like everything else.
+
+const NFT_KEPT_RECORDS = 4;
+const NFT_STALE_MS = 25_000;
+const NFT_WRITE_INTERVAL_MS = 400;
+
+interface NftWatchEntry { chainId: Hex; owner: Hex; collection: Hex; tokenId: string; standard: NftStandard }
+
+let activeNftScan: { key: string; cancelled: boolean } | null = null;
+
+async function readNftRecords(): Promise<Record<string, NftScanRecord>> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.nfts) as { nftScans?: Record<string, NftScanRecord> };
+  return stored.nftScans ?? {};
+}
+
+async function saveNftRecord(record: NftScanRecord): Promise<NftScanRecord> {
+  const records = await readNftRecords();
+  records[record.key] = record;
+  const kept = Object.values(records).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, NFT_KEPT_RECORDS);
+  await chrome.storage.local.set({ [STORAGE_KEYS.nfts]: Object.fromEntries(kept.map((entry) => [entry.key, entry])) });
+  return record;
+}
+
+async function patchNftRecord(key: string, patch: (record: NftScanRecord) => NftScanRecord, fallback?: NftScanRecord): Promise<NftScanRecord | null> {
+  const records = await readNftRecords();
+  const record = records[key] ?? fallback;
+  if (!record) return null;
+  return saveNftRecord({ ...patch(record), updatedAt: Date.now() });
+}
+
+async function readNftWatch(): Promise<NftWatchEntry[]> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.nftWatch) as { nftWatch?: NftWatchEntry[] };
+  return Array.isArray(stored.nftWatch) ? stored.nftWatch : [];
+}
+
+async function nftsContext() {
+  const state = await getState();
+  const status = await keyringStatus();
+  if (!status.address) throw new Error('Create or import an account first');
+  const key = `${state.activeNetwork.chainId}|${state.activeNetwork.rpcUrl}|${status.address.toLowerCase()}`;
+  const watch = (await readNftWatch()).filter((entry) =>
+    entry.chainId === state.activeNetwork.chainId && entry.owner.toLowerCase() === status.address!.toLowerCase());
+  return { state, status, address: status.address, key, watch };
+}
+
+async function startNftScan(params: Record<string, unknown>): Promise<NftScanRecord> {
+  const { state, address, key, watch } = await nftsContext();
+  if (activeNftScan) activeNftScan.cancelled = true;
+  const network = state.activeNetwork;
+  const latest = Number(BigInt(await rpcRequest<Hex>(network, 'eth_blockNumber')));
+  const forkBlock = await detectForkBlock(network);
+  const range = resolveScanRange({ latest, forkBlock, fromBlock: optionalNumber(params.fromBlock), lookback: optionalNumber(params.lookback) });
+  const chunkSize = optionalNumber(params.chunkSize) ?? DEFAULT_NFT_CHUNK_SIZE;
+  const previous = (await readNftRecords())[key];
+  const now = Date.now();
+  const record: NftScanRecord = {
+    key,
+    chainId: network.chainId,
+    rpcUrl: network.rpcUrl,
+    owner: address,
+    status: 'scanning',
+    phase: 'logs',
+    fromBlock: range.from,
+    toBlock: range.to,
+    cursor: range.from,
+    scannedBlocks: 0,
+    totalBlocks: Math.max(0, range.to - range.from + 1),
+    chunkSize,
+    candidates: 0,
+    confirmed: 0,
+    items: previous?.items ?? [], // keep the last result on screen while the rescan runs
+    startedAt: now,
+    updatedAt: now,
+    ...(forkBlock === undefined ? {} : { forkBlock }),
+  };
+  await saveNftRecord(record);
+  const scan = { key, cancelled: false };
+  activeNftScan = scan;
+  void runNftScan(scan, record, state, address, chunkSize, watch);
+  return record;
+}
+
+async function runNftScan(
+  scan: { key: string; cancelled: boolean },
+  initial: NftScanRecord,
+  state: Awaited<ReturnType<typeof getState>>,
+  address: Hex,
+  chunkSize: number,
+  watch: NftWatchEntry[],
+): Promise<void> {
+  const key = initial.key;
+  let lastWrite = 0;
+  let finish: (record: NftScanRecord) => NftScanRecord;
+  try {
+    const result = await scanNfts({
+      rpc: networkRpc(state.activeNetwork),
+      owner: address,
+      fromBlock: initial.fromBlock,
+      toBlock: initial.toBlock,
+      chunkSize,
+      manual: watch.map((entry) => ({ collection: entry.collection, tokenId: entry.tokenId, standard: entry.standard })),
+      metadataBudget: METADATA_BUDGET,
+      shouldCancel: () => scan.cancelled,
+      onProgress: async (progress) => {
+        if (Date.now() - lastWrite < NFT_WRITE_INTERVAL_MS) return;
+        lastWrite = Date.now();
+        await patchNftRecord(key, (current) => ({
+          ...current,
+          phase: progress.phase,
+          cursor: progress.cursor,
+          scannedBlocks: progress.scannedBlocks,
+          totalBlocks: progress.totalBlocks,
+          chunkSize: progress.chunkSize,
+          candidates: progress.candidates,
+          confirmed: progress.confirmed,
+        }), initial);
+      },
+    });
+    const cancelled = scan.cancelled || result.cancelled;
+    finish = (current) => ({
+      ...current,
+      status: cancelled ? 'cancelled' : 'done',
+      items: cancelled ? current.items : result.items,
+      candidates: result.candidates,
+      cursor: result.scannedTo + 1,
+      scannedBlocks: cancelled ? current.scannedBlocks : current.totalBlocks,
+      finishedAt: Date.now(),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    finish = (current) => ({ ...current, status: 'error', error: message, finishedAt: Date.now() });
+  } finally {
+    if (activeNftScan === scan) activeNftScan = null;
+  }
+  await patchNftRecord(key, finish, initial);
+}
+
+async function cancelNftScan(): Promise<NftScanRecord | null> {
+  const { key } = await nftsContext();
+  if (activeNftScan?.key === key) activeNftScan.cancelled = true;
+  return patchNftRecord(key, (record) => record.status === 'scanning' ? { ...record, status: 'cancelled', finishedAt: Date.now() } : record);
+}
+
+async function nftsState() {
+  const { state, address, key } = await nftsContext();
+  const scanning = activeNftScan?.key === key;
+  let record = (await readNftRecords())[key] ?? null;
+  if (record && record.status === 'scanning' && !scanning && Date.now() - record.updatedAt > NFT_STALE_MS) {
+    record = await patchNftRecord(key, (current) => ({ ...current, status: 'interrupted' }));
+  }
+  return { key, owner: address, chainId: state.activeNetwork.chainId, rpcUrl: state.activeNetwork.rpcUrl, scanning, record };
+}
+
+/** Add a collection (and optionally one token ID) by hand - the reliable path on any chain. */
+async function addNftByAddress(params: Record<string, unknown>): Promise<NftScanRecord | null> {
+  const { state, address, key } = await nftsContext();
+  const collection = normalizeAddress(String(params.address ?? ''), 'contract address');
+  const tokenIdInput = String(params.tokenId ?? '').trim();
+  const resolved = await resolveManualNft(networkRpc(state.activeNetwork), address, collection, tokenIdInput === '' ? undefined : parseTokenId(tokenIdInput));
+
+  const watch = await readNftWatch();
+  const additions: NftWatchEntry[] = resolved.items.map((item) => ({
+    chainId: state.activeNetwork.chainId, owner: address, collection: item.collection, tokenId: item.tokenId, standard: item.standard,
+  }));
+  const merged = [...watch];
+  for (const entry of additions) {
+    const duplicate = merged.some((existing) =>
+      existing.chainId === entry.chainId
+      && existing.owner.toLowerCase() === entry.owner.toLowerCase()
+      && existing.collection.toLowerCase() === entry.collection.toLowerCase()
+      && existing.tokenId === entry.tokenId);
+    if (!duplicate) merged.push(entry);
+  }
+  await chrome.storage.local.set({ [STORAGE_KEYS.nftWatch]: merged });
+
+  const now = Date.now();
+  const fallback: NftScanRecord = {
+    key, chainId: state.activeNetwork.chainId, rpcUrl: state.activeNetwork.rpcUrl, owner: address,
+    status: 'done', phase: 'metadata', fromBlock: 0, toBlock: 0, cursor: 0, scannedBlocks: 0, totalBlocks: 0,
+    chunkSize: DEFAULT_NFT_CHUNK_SIZE, candidates: 0, confirmed: 0, items: [], startedAt: now, updatedAt: now,
+  };
+  return patchNftRecord(key, (record) => {
+    const items = [...record.items];
+    for (const item of resolved.items) {
+      const index = items.findIndex((existing) => existing.id === item.id);
+      if (index >= 0) items[index] = { ...items[index], ...item } as NftItem;
+      else items.push(item);
+    }
+    return { ...record, items: sortNftItems(items) };
+  }, fallback);
+}
+
+async function removeNft(id: string): Promise<NftScanRecord | null> {
+  const { state, address, key } = await nftsContext();
+  const watch = await readNftWatch();
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.nftWatch]: watch.filter((entry) =>
+      !(entry.chainId === state.activeNetwork.chainId
+        && entry.owner.toLowerCase() === address.toLowerCase()
+        && nftItemId(entry.collection, entry.tokenId) === id)),
+  });
+  return patchNftRecord(key, (record) => ({ ...record, items: record.items.filter((item) => item.id !== id) }));
+}
+
+/** Re-read one item's live ownership, so a transferred NFT drops off without a full rescan. */
+async function refreshNft(id: string): Promise<NftScanRecord | null> {
+  const { state, address, key } = await nftsContext();
+  const item = (await readNftRecords())[key]?.items.find((entry) => entry.id === id);
+  if (!item) return null;
+  const live = await confirmOwnership(networkRpc(state.activeNetwork), address, item);
+  return patchNftRecord(key, (record) => ({
+    ...record,
+    items: live
+      ? record.items.map((entry) => entry.id === id ? { ...entry, balance: live.balance.toString(10) } : entry)
+      : record.items.filter((entry) => entry.id !== id),
+  }));
+}
+
+/**
+ * On-demand art. Only fully on-chain (`data:`) images come back - a remote image is never
+ * fetched - and nothing here is persisted, because the extension has no `unlimitedStorage`
+ * and on-chain SVGs would exhaust the quota within a few tokens.
+ */
+async function nftArt(params: Record<string, unknown>): Promise<{ image?: string; oversize?: boolean }> {
+  const { state } = await nftsContext();
+  const collection = getAddress(String(params.collection ?? '')) as Hex;
+  const standard: NftStandard = params.standard === 'erc1155' ? 'erc1155' : 'erc721';
+  return readTokenArt(networkRpc(state.activeNetwork), collection, standard, BigInt(parseTokenId(String(params.tokenId ?? ''))));
+}
+
 // --- send: native coin, ERC-20, ERC-721 / ERC-1155 ------------------------
 // A wallet-initiated send does NOT go through `requestApproval`: that opens a second window
 // and blocks on a resolver held in a module-level Map, which a service-worker eviction
@@ -1204,6 +1455,16 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
     // Send. QUOTE prices the exact call (and is where Max comes from); SUBMIT signs and
     // broadcasts, persisting the hash before it waits for a receipt; STATE is storage-only
     // apart from restarting a watch the worker lost.
+    // NFTs. Same detached-scan contract as approvals; NFTS_ART is a live read that is
+    // deliberately never persisted.
+    case 'NFTS_STATE': return nftsState();
+    case 'NFTS_SCAN': return startNftScan(params);
+    case 'NFTS_CANCEL': return cancelNftScan();
+    case 'NFTS_ADD': return addNftByAddress(params);
+    case 'NFTS_REMOVE': return removeNft(String(params.id));
+    case 'NFTS_REFRESH': return refreshNft(String(params.id));
+    case 'NFTS_ART': return nftArt(params);
+
     case 'SEND_QUOTE': return sendQuote(params);
     case 'SEND_SUBMIT': return sendSubmit(params);
     case 'SEND_STATE': return sendState();

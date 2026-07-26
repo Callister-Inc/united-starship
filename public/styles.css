@@ -420,8 +420,38 @@ button.asset-row.add:hover { background: var(--panel-hi); }
 .asset-bal { margin-left: auto; font-size: 13px; font-weight: 700; white-space: nowrap; }
 .asset-add { flex: none; margin-left: auto; }
 
+/* --- nfts ---------------------------------------------------------------- */
+/* Art is rendered ONLY from an on-chain `data:` URI. An off-chain image is never
+   fetched (it would leak the account and IP to a third-party host and needs a
+   weaker CSP than this extension ships), so those tokens get a generated tile. */
+.nft-grid { display: grid; gap: 8px; }
+.nft-card {
+  display: flex; gap: 11px; padding: 10px 11px;
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.nft-art {
+  flex: none; width: 62px; height: 62px; border-radius: 10px;
+  object-fit: cover; background: #0f141d; box-shadow: inset 0 0 0 1px var(--line);
+}
+.nft-art.placeholder {
+  display: grid; place-items: center;
+  background:
+    linear-gradient(150deg, hsl(var(--h) 42% 26%), hsl(calc(var(--h) + 40) 38% 16%));
+  color: rgba(255, 255, 255, .82); font-family: ui-monospace, Menlo, monospace;
+  font-size: 11px; font-weight: 700; letter-spacing: -.3px;
+}
+.nft-body { display: grid; justify-items: start; gap: 3px; min-width: 0; flex: 1; }
+.nft-title { font-size: 12.5px; font-weight: 750; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nft-body .address { font-size: 10.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nft-tags { display: flex; flex-wrap: wrap; gap: 3px; }
+.nft-tags .tag { margin-left: 0; }
+.nft-uri { display: flex; align-items: center; gap: 2px; max-width: 100%; min-width: 0; }
+.nft-uri .copy-chip .address { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.nft-actions { display: flex; align-items: center; gap: 5px; margin-top: 3px; }
+
 /* --- approvals inspector (revoke.cash-style, fork-native) --------------- */
-.tabs.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
 .apr-controls { display: flex; align-items: flex-end; gap: 8px; margin: 2px 0 10px; }
 .apr-range { flex: 1; min-width: 0; font-size: 11px; }

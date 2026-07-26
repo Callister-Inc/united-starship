@@ -69,6 +69,8 @@ export const STORAGE_KEYS = {
   pending: 'pendingApprovals',
   approvals: 'approvalScans',
   sends: 'sendTxs',
+  nfts: 'nftScans',
+  nftWatch: 'nftWatch',
 } as const;
 
 export function normalizeChainId(value: unknown): Hex {

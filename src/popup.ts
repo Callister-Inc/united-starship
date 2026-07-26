@@ -3,6 +3,7 @@ import { shortAddress } from './shared';
 import { NETWORK_CATALOG, TOKEN_CATALOG, catalogTokensForChain, type CatalogNetwork } from './catalog';
 import { formatAllowance, formatExpiry, kindLabel, revokeCall, type ApprovalRow, type ApprovalScanRecord, type ApprovalTxState } from './approvals';
 import { explorerTxUrl, formatFee, sendRecordLabel, type SendAssetKind, type SendQuote, type SendRecord } from './send';
+import type { NftItem, NftScanRecord } from './nfts';
 
 type Hex = `0x${string}`;
 
@@ -58,7 +59,7 @@ type SendForm = {
 
 // view routing
 let view: 'main' | 'create' | 'import' | 'reveal-seed' | 'reveal-key' | 'send' = 'main';
-let tab: 'tokens' | 'sites' | 'approvals' = 'tokens';
+let tab: 'tokens' | 'nfts' | 'sites' | 'approvals' = 'tokens';
 let menu: 'none' | 'account' | 'network' = 'none';
 let feedback = '';
 let feedbackError = false;
@@ -74,6 +75,20 @@ let approvalRange = 'auto';
 let approvalConfirm: { ids: string[]; kind: 'revoke' } | null = null;
 let approvalEdit: string | null = null; // row id whose inline "set an exact allowance" form is open
 let approvalPoll: ReturnType<typeof setTimeout> | null = null;
+
+// nfts tab (same detached-scan contract as approvals)
+type NftsState = { key: string; owner: Hex; chainId: Hex; rpcUrl: string; scanning: boolean; record: NftScanRecord | null };
+let nfts: NftsState | null = null;
+let nftsLoading = false;
+let nftRange = 'auto';
+let nftPoll: ReturnType<typeof setTimeout> | null = null;
+/**
+ * On-chain art, fetched on demand and cached only in this popup's memory. `null` means
+ * "asked, nothing renderable". Never written to storage: a few fully-on-chain SVGs would
+ * exhaust chrome.storage.local, which has no unlimitedStorage permission here.
+ */
+const nftArt = new Map<string, string | null>();
+let nftArtInFlight = false;
 
 // send composer + the recent-send strip on the wallet view
 let send: SendForm | null = null;
@@ -111,6 +126,7 @@ async function refresh(message = '') {
     // The approvals record is keyed by (chain, RPC, account), so any state change that can
     // switch those has to re-read it. Send records are filtered the same way.
     if (view === 'main' && menu === 'none' && tab === 'approvals') void loadApprovals();
+    if (view === 'main' && menu === 'none' && tab === 'nfts') void loadNfts();
     if (view === 'main' && menu === 'none' && state.keyring.unlocked) void loadSends();
   } catch (error) {
     app.innerHTML = `<h1 class="center">Something went wrong</h1><div class="error">${escapeHtml(error instanceof Error ? error.message : error)}</div><button id="retry">Retry</button>`;
@@ -557,6 +573,126 @@ function tokensTab(current: UiState): string {
     <p class="muted dim">Metadata and balances are read from the active RPC, so any token on any chain you configure works.</p>`;
 }
 
+// --- nfts tab ------------------------------------------------------------
+
+/**
+ * A generated tile for a token with no renderable art. Deterministic from the collection
+ * and token ID, so the same item always looks the same - it is a placeholder, not a claim
+ * about what the art is.
+ */
+function nftPlaceholder(item: NftItem): string {
+  const seed = [...item.id].reduce((acc, char) => (acc * 33 + char.charCodeAt(0)) >>> 0, 5381);
+  const hue = seed % 360;
+  return `<span class="nft-art placeholder" style="--h:${hue}" aria-hidden="true"><span>${escapeHtml(item.tokenId.length > 6 ? `${item.tokenId.slice(0, 5)}…` : `#${item.tokenId}`)}</span></span>`;
+}
+
+function nftArtHtml(item: NftItem): string {
+  const art = nftArt.get(item.id);
+  // Belt and braces: only ever an on-chain `data:` image reaches an <img src>. The service
+  // worker already refuses anything else; this repeats the check at the point of use.
+  if (art && /^data:image\//i.test(art)) {
+    return `<img class="nft-art" src="${escapeHtml(art)}" alt="${escapeHtml(item.metadataName ?? `${item.collectionName ?? 'Item'} #${item.tokenId}`)}" />`;
+  }
+  return nftPlaceholder(item);
+}
+
+function nftArtNote(item: NftItem): string {
+  if (item.art === 'data') return nftArt.get(item.id) === null ? '<span class="tag">art too large</span>' : '';
+  if (item.art === 'remote') return '<span class="tag">art is off chain</span>';
+  if (item.art === 'none') return '<span class="tag">no art</span>';
+  return '<span class="tag">no metadata</span>';
+}
+
+function nftCardHtml(item: NftItem): string {
+  const title = item.metadataName ?? `${item.collectionName ?? item.collectionSymbol ?? 'Item'} #${item.tokenId}`;
+  const httpLink = item.uri && /^https?:\/\//i.test(item.uri) ? item.uri : undefined;
+  return `
+    <div class="nft-card">
+      ${nftArtHtml(item)}
+      <div class="nft-body">
+        <span class="nft-title">${escapeHtml(title)}</span>
+        <span class="address">${escapeHtml(item.collectionName ?? shortAddress(item.collection))} · #${escapeHtml(item.tokenId)}</span>
+        <span class="nft-tags">
+          <span class="tag">${item.standard === 'erc1155' ? 'ERC-1155' : 'ERC-721'}</span>
+          ${item.standard === 'erc1155' ? `<span class="tag">× ${escapeHtml(item.balance)}</span>` : ''}
+          ${item.manual ? '<span class="tag">added</span>' : ''}
+          ${nftArtNote(item)}
+        </span>
+        ${copyChip(item.collection, { title: 'Copy collection address' })}
+        ${item.uri ? `<span class="nft-uri">${copyChip(item.uri, { display: item.uri, title: 'Copy token URI' })}${httpLink ? `<a href="${escapeHtml(httpLink)}" target="_blank" rel="noreferrer noopener" class="act-link" title="Open the metadata URI in a browser tab">↗</a>` : ''}</span>` : ''}
+        <span class="nft-actions">
+          <button class="small secondary" data-send-nft="${escapeHtml(item.id)}">Send</button>
+          <button class="icon-btn" data-refresh-nft="${escapeHtml(item.id)}" title="Re-read ownership from chain" aria-label="Re-read ownership from chain">↻</button>
+          <button class="icon-btn danger" data-remove-nft="${escapeHtml(item.id)}" title="Remove from the list" aria-label="Remove from the list">×</button>
+        </span>
+      </div>
+    </div>`;
+}
+
+function nftsTab(current: UiState): string {
+  const info = nfts;
+  const record = info?.record ?? null;
+  const scanning = Boolean(info?.scanning) || record?.status === 'scanning';
+  const items = record?.items ?? [];
+  const collections = new Set(items.map((item) => item.collection.toLowerCase())).size;
+
+  const controls = `
+    <div class="apr-controls">
+      <label class="apr-range">Blocks to scan
+        <select id="nft-range" ${scanning ? 'disabled' : ''}>
+          ${APPROVAL_RANGES.map((option) => `<option value="${option.value}" ${nftRange === option.value ? 'selected' : ''}>${escapeHtml(option.label)}</option>`).join('')}
+        </select>
+      </label>
+      ${scanning
+        ? '<button class="small secondary" id="nft-cancel">Cancel scan</button>'
+        : `<button class="small" id="nft-scan">${record ? 'Rescan' : 'Find my NFTs'}</button>`}
+    </div>`;
+
+  if (!info) return `<h2>NFTs</h2><p class="muted">${nftsLoading ? 'Reading NFTs…' : 'NFTs are unavailable - see the message above.'}</p>`;
+
+  const summary = record && (record.totalBlocks > 0 || items.length) ? `
+    <div class="apr-summary">
+      ${record.totalBlocks > 0 ? `<span class="pill mono">blocks ${num(record.fromBlock)}–${num(record.toBlock)}</span>` : ''}
+      <span class="pill">${num(items.length)} item${items.length === 1 ? '' : 's'}</span>
+      ${collections ? `<span class="pill">${num(collections)} collection${collections === 1 ? '' : 's'}</span>` : ''}
+      ${record.forkBlock ? `<span class="pill mono">fork @ ${num(record.forkBlock)}</span>` : ''}
+    </div>` : '';
+
+  const statusLine = !record ? ''
+    : record.status === 'error' ? `<div class="error">Scan failed: ${escapeHtml(record.error ?? 'unknown error')}</div>`
+      : record.status === 'interrupted' ? `<div class="error">The scan stopped when the service worker was evicted at block ${num(record.cursor)}. Rescan to finish it.</div>`
+        : record.status === 'cancelled' ? '<p class="muted dim">Scan cancelled - results below are partial.</p>'
+          : '';
+
+  const body = !record
+    ? '<p class="muted">Nothing scanned yet on this network. A scan sweeps <span class="address">eth_getLogs</span> on your configured RPC for NFT transfers into this account, then re-reads <span class="address">ownerOf</span> / <span class="address">balanceOf</span> so only what you still hold is listed.</p>'
+    : scanning
+      ? scanProgressHtml(record)
+      : items.length
+        ? `<div class="nft-grid">${items.map(nftCardHtml).join('')}</div>`
+        : `<p class="muted">No NFTs found${record.totalBlocks > 0 ? ` in blocks ${num(record.fromBlock)}–${num(record.toBlock)}` : ''}. Widen the range, or add a collection by address below.</p>`;
+
+  const budgetNote = items.length > 60
+    ? `<p class="muted dim">Metadata was read for the first 60 items; the rest list by collection and token ID.</p>`
+    : '';
+
+  return `
+    <h2>NFTs</h2>
+    ${controls}
+    ${summary}
+    ${statusLine}
+    ${body}
+    ${budgetNote}
+    <h2>Add by contract address</h2>
+    <form id="nft-form" class="stack card">
+      <input name="address" required pattern="0x[0-9a-fA-F]{40}" placeholder="Collection contract address" />
+      <input name="tokenId" inputmode="numeric" placeholder="Token ID (required for ERC-1155)" />
+      <button>Add NFT</button>
+    </form>
+    <p class="muted dim">Ownership is confirmed on chain before anything is added. Without a token ID this tries <span class="address">tokenOfOwnerByIndex</span>, which most collections do not implement.</p>
+    <p class="muted dim">Discovery reads only your configured RPC (<span class="address">${escapeHtml(current.activeNetwork.rpcUrl)}</span>) - no NFT indexer, no metadata service. <b>Artwork is shown only when it is stored on chain</b> as a <span class="address">data:</span> URI. An image hosted off chain (http, IPFS, Arweave) is never fetched and never rewritten to a public gateway: that would leak your address and IP to a third party and needs a weaker extension CSP than this wallet ships. Those items show their metadata and a copyable URI instead.</p>`;
+}
+
 function sitesTab(current: UiState): string {
   return `
     <h2>Connected sites</h2>
@@ -577,15 +713,21 @@ const APPROVAL_RANGES: { value: string; label: string }[] = [
   { value: 'all', label: 'Whole chain (from block 0)' },
 ];
 
+function nftRangeParams(range: string): Record<string, unknown> {
+  if (range === 'auto') return {};
+  if (range === 'all') return { fromBlock: 0 };
+  return { lookback: Number(range) };
+}
+
 function approvalRangeParams(): Record<string, unknown> {
-  if (approvalRange === 'auto') return {};
-  if (approvalRange === 'all') return { fromBlock: 0 };
-  return { lookback: Number(approvalRange) };
+  return nftRangeParams(approvalRange);
 }
 
 const num = (value: number) => value.toLocaleString();
 
-function scanProgressHtml(record: ApprovalScanRecord): string {
+type ScanProgressView = Pick<ApprovalScanRecord, 'phase' | 'scannedBlocks' | 'totalBlocks' | 'chunkSize' | 'candidates' | 'confirmed'>;
+
+function scanProgressHtml(record: ScanProgressView): string {
   const blocks = record.totalBlocks > 0 ? Math.min(1, record.scannedBlocks / record.totalBlocks) : 1;
   const percent = record.phase === 'logs' ? blocks * 90
     : record.phase === 'confirm' ? 90 + (record.candidates > 0 ? (record.confirmed / record.candidates) * 8 : 8)
@@ -770,11 +912,15 @@ function walletView(current: UiState): string {
       <div class="balance-actions"><button class="small" id="open-send">Send</button></div>
     </div>
     ${sendActivityHtml(current)}
-    <nav class="tabs three">
-      ${([['tokens', 'Tokens'], ['sites', 'Sites'], ['approvals', 'Approvals']] as const)
+    <nav class="tabs">
+      ${([['tokens', 'Tokens'], ['nfts', 'NFTs'], ['sites', 'Sites'], ['approvals', 'Approvals']] as const)
         .map(([name, label]) => `<button data-tab="${name}" class="${tab === name ? 'active' : ''}">${label}</button>`).join('')}
     </nav>
-    <div class="tab-body">${tab === 'tokens' ? tokensTab(current) : tab === 'sites' ? sitesTab(current) : approvalsTab(current)}</div>`;
+    <div class="tab-body">${
+      tab === 'tokens' ? tokensTab(current)
+        : tab === 'nfts' ? nftsTab(current)
+          : tab === 'sites' ? sitesTab(current)
+            : approvalsTab(current)}</div>`;
 }
 
 // --- render + bind -------------------------------------------------------
@@ -1123,6 +1269,94 @@ function bindSend() {
   })());
 }
 
+// --- nfts: load, poll, art, act ------------------------------------------
+
+function stopNftPoll() {
+  if (nftPoll !== null) {
+    clearTimeout(nftPoll);
+    nftPoll = null;
+  }
+}
+
+async function loadNfts(): Promise<void> {
+  stopNftPoll();
+  if (view !== 'main' || menu !== 'none' || tab !== 'nfts') return;
+  nftsLoading = true;
+  try {
+    nfts = await call<NftsState>('NFTS_STATE');
+  } catch (error) {
+    setFeedback(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    nftsLoading = false;
+  }
+  render();
+  void loadNftArt();
+  if (nfts?.scanning) nftPoll = setTimeout(() => void loadNfts(), 800);
+}
+
+/**
+ * Fetch the on-chain art for items that have some, a few at a time, then re-render once.
+ * Each hit is one `eth_call` against the configured RPC - nothing else is contacted.
+ */
+async function loadNftArt(): Promise<void> {
+  if (nftArtInFlight) return;
+  const pending = (nfts?.record?.items ?? []).filter((item) => item.art === 'data' && !nftArt.has(item.id)).slice(0, 12);
+  if (!pending.length) return;
+  nftArtInFlight = true;
+  try {
+    for (const item of pending) {
+      try {
+        const result = await call<{ image?: string; oversize?: boolean }>('NFTS_ART', { collection: item.collection, tokenId: item.tokenId, standard: item.standard });
+        nftArt.set(item.id, result.image ?? null);
+      } catch {
+        nftArt.set(item.id, null);
+      }
+    }
+  } finally {
+    nftArtInFlight = false;
+  }
+  if (tab === 'nfts' && view === 'main' && menu === 'none') render();
+  void loadNftArt(); // keep going if there are more than one batch
+}
+
+async function startNftScanRun(): Promise<void> {
+  setFeedback('');
+  try {
+    await call('NFTS_SCAN', nftRangeParams(nftRange));
+  } catch (error) {
+    setFeedback(error instanceof Error ? error.message : String(error), true);
+  }
+  await loadNfts();
+}
+
+function bindNfts() {
+  if (tab !== 'nfts') return;
+  const range = document.querySelector<HTMLSelectElement>('#nft-range');
+  range?.addEventListener('change', () => { nftRange = range.value; render(); });
+  onClick('#nft-scan', () => void startNftScanRun());
+  onClick('#nft-cancel', () => void call('NFTS_CANCEL').then(() => loadNfts()).catch((error: Error) => { setFeedback(error.message, true); render(); }));
+  onData('[data-refresh-nft]', async (id) => { await call('NFTS_REFRESH', { id }); await loadNfts(); return false; });
+  onData('[data-remove-nft]', async (id) => { await call('NFTS_REMOVE', { id }); await loadNfts(); return false; });
+  onData('[data-send-nft]', (id) => {
+    const item = nfts?.record?.items.find((entry) => entry.id === id);
+    if (!item) return false;
+    openSend({
+      kind: item.standard === 'erc1155' ? 'erc1155' : 'erc721',
+      asset: item.collection,
+      tokenId: item.tokenId,
+      assetLabel: item.collectionName ?? item.collectionSymbol ?? shortAddress(item.collection),
+      amount: item.standard === 'erc1155' ? '1' : '',
+    });
+    return false;
+  });
+  onSubmit('#nft-form', async (values, form) => {
+    await call('NFTS_ADD', { address: values.address, tokenId: values.tokenId });
+    form.reset();
+    setFeedback('Added - ownership confirmed on chain.');
+    await loadNfts();
+  });
+}
+
 // --- approvals: load, poll, act ------------------------------------------
 
 function stopApprovalPoll() {
@@ -1222,13 +1456,17 @@ function bindWallet() {
     tab = button.dataset.tab as typeof tab;
     feedback = '';
     stopApprovalPoll();
+    stopNftPoll();
     // Mark loading before the first frame so the tab never flashes an "unavailable" state
-    // while the initial APPROVALS_STATE round-trip is still in flight.
+    // while the initial state round-trip is still in flight.
     if (tab === 'approvals' && !approvals) approvalsLoading = true;
+    if (tab === 'nfts' && !nfts) nftsLoading = true;
     render();
     if (tab === 'approvals') void loadApprovals();
+    if (tab === 'nfts') void loadNfts();
   }));
   bindApprovals();
+  bindNfts();
   onClick('#open-accounts', () => { menu = 'account'; feedback = ''; render(); });
   onClick('#open-networks', () => { menu = 'network'; feedback = ''; render(); });
   onClick('#copy-address', () => state?.keyring.address && void copy(state.keyring.address, 'Address copied.'));
