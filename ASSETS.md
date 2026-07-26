@@ -1,16 +1,16 @@
 # Bundled assets and attribution
 
-Mjolnir bundles every image locally.
+United Star Ship bundles every image locally.
 The MV3 content security policy is `script-src 'self'` with no remote image hosts, so the wallet never fetches a logo (or any asset) from the network at runtime.
 This keeps the wallet's only runtime egress the JSON-RPC calls to the user's configured RPC, and it keeps the extension self-contained.
 
-## Brand marks (the Mjolnir identity)
+## Brand marks (the United Star Ship identity)
 
-The Mjolnir brain-hammer emblem, wordmark, promo tiles, and the 3D mascot are original work for this project.
+The United Star Ship starship emblem ("the courier"), wordmark, promo tiles, and the 3D mascot are original work for this project, drawn from scratch and modelled on no existing franchise ship - see the IP note in [`store/BRAND.md`](store/BRAND.md).
 They are generated from source:
 
 - `scripts/make-logo.mjs` (`npm run brand`) emits `public/icon.svg` and `public/brand/*.svg`; the manifest PNGs (`public/icons/icon-{16,32,48,128}.png`) and store tiles are rasterized from those SVGs with `rsvg-convert`.
-- `src/mascot.ts` builds the animated voxel mascot in three.js.
+- `src/mascot.ts` builds the animated low-poly mascot in three.js from the same outlines.
 
 See [`store/BRAND.md`](store/BRAND.md) and [`docs/3d-mascot.md`](docs/3d-mascot.md).
 
@@ -21,7 +21,7 @@ Each is drawn from scratch to resemble the corresponding chain's or token's well
 No third-party logo file is copied into this repo: published marks were consulted only as visual reference for shape and brand color, and every committed SVG is inline vector geometry written by `scripts/make-catalog-logos.mjs`.
 
 These are standard chain/token marks used as-is for identification.
-They are **not** official brand files supplied by those projects, and Mjolnir does not claim to be, endorse, or be endorsed by any of them.
+They are **not** official brand files supplied by those projects, and United Star Ship does not claim to be, endorse, or be endorsed by any of them.
 The wallet never ships the MetaMask fox or impersonates any wallet or brand.
 If a project prefers its official artwork be used or removed, replace or delete the corresponding file in `public/logos/` (and its entry in `src/catalog.ts`); nothing else depends on the drawing.
 

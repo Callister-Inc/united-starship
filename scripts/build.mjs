@@ -50,5 +50,5 @@ if (watch) {
   console.log(`Watching ${root}`);
 } else {
   await build(options);
-  console.log(`Built Mjolnir to ${outdir}`);
+  console.log(`Built United Star Ship to ${outdir}`);
 }

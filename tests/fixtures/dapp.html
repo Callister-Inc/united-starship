@@ -1,14 +1,14 @@
 <!doctype html>
 <html lang="en">
-  <head><meta charset="UTF-8" /><title>Mjolnir smoke dapp</title></head>
+  <head><meta charset="UTF-8" /><title>United Star Ship smoke dapp</title></head>
   <body>
-    <h1>Mjolnir smoke dapp</h1>
+    <h1>United Star Ship smoke dapp</h1>
     <p id="status">Waiting for EIP-6963 provider…</p>
     <script>
-      window.mjolnirSmoke = { provider: null, info: null };
+      window.ussSmoke = { provider: null, info: null };
       window.addEventListener('eip6963:announceProvider', (event) => {
-        if (event.detail.info.rdns === 'inc.callister.mjolnir') {
-          window.mjolnirSmoke = { provider: event.detail.provider, info: event.detail.info };
+        if (event.detail.info.rdns === 'inc.callister.unitedstarship') {
+          window.ussSmoke = { provider: event.detail.provider, info: event.detail.info };
           document.querySelector('#status').textContent = `Found ${event.detail.info.name}`;
         }
       });

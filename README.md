@@ -1,24 +1,24 @@
-# Mjolnir
+# United Star Ship
 
 > ## ⚠ Developer wallet. Test keys only.
 >
-> **Mjolnir is a developer/test wallet for local and forked chains.
+> **United Star Ship is a developer/test wallet for local and forked chains.
 > Test keys only: never import a key, or fund an account, that holds real funds.**
 >
 > It deliberately removes the consumer-safety guardrails a real wallet has (see below), so the only key that is safe in it is a key that is worthless.
-> The old name (“UnSafe Wallet”) carried that warning by itself; **“Mjolnir” does not**, so the warning is carried permanently by the product instead: a hazard-amber banner on every popup, approval, and onboarding screen, which is never hidden, shrunk, or made dismissible.
+> The old name (“UnSafe Wallet”) carried that warning by itself; **“United Star Ship” does not**, so the warning is carried permanently by the product instead: a hazard-amber banner on every popup, approval, and onboarding screen, which is never hidden, shrunk, or made dismissible.
 
-Mjolnir is Callister Inc's guardrail-free Ethereum developer wallet. It is a from-scratch Manifest V3 Chrome extension for local chains and mainnet forks: it trusts the configured JSON-RPC endpoint, signs with keys you create or import (a BIP-39 HD wallet, or standalone test keys), and does not substitute hosted data or apply mainnet address/network blocklists.
+United Star Ship is Callister Inc's guardrail-free Ethereum developer wallet. It is a from-scratch Manifest V3 Chrome extension for local chains and mainnet forks: it trusts the configured JSON-RPC endpoint, signs with keys you create or import (a BIP-39 HD wallet, or standalone test keys), and does not substitute hosted data or apply mainnet address/network blocklists.
 
 This is an MVP, not a consumer wallet or a MetaMask replacement.
 
-## Why Mjolnir (and why it's distinct from MetaMask)
+## Why United Star Ship (and why it's distinct from MetaMask)
 
 MetaMask is a consumer wallet.
 Its job is to protect ordinary users holding real funds, so it is built around consumer-safety rails: it warns on or restricts unusual custom networks, it does not exist to pass arbitrary `anvil_*` or `tenderly_*` cheat RPCs straight through to your node, it layers on phishing, allowance, and scam guardrails, and it is not designed for rapidly adding and discarding throwaway networks and tokens against a fork.
 Those rails are exactly right for a consumer wallet, and exactly the friction a protocol developer hits when testing against a local or forked chain (blAIcos forks, Anvil, Foundry, Tenderly).
 
-Mjolnir is a full-featured wallet in its own right: a BIP-39 HD wallet with multiple accounts, import by Secret Recovery Phrase or by private key, a network switcher over a bundled catalog of common EVM networks, and a bundled token catalog.
+United Star Ship is a full-featured wallet in its own right: a BIP-39 HD wallet with multiple accounts, import by Secret Recovery Phrase or by private key, a network switcher over a bundled catalog of common EVM networks, and a bundled token catalog.
 What sets it apart from MetaMask is not a shorter feature list but the deliberate removal of consumer-safety rails, for testing only:
 
 - **Verbatim configured-RPC passthrough**, cheat methods included (`anvil_*`, `hardhat_*`, `tenderly_*`, `evm_*`).
@@ -28,15 +28,15 @@ What sets it apart from MetaMask is not a shorter feature list but the deliberat
 
 The trade-off is stated plainly and permanently: a prominent hazard-amber banner reading **"DEV WALLET - TEST KEYS ONLY. For local and forked chains: never import a key or fund an account that holds real funds."** is shown on every popup, approval, and onboarding screen, because removing the guardrails is only safe when the key is worthless.
 
-Be explicit about the danger, because the name no longer is. Because it removes those protections, Mjolnir **must never hold real keys or real funds**.
+Be explicit about the danger, because the name no longer is. Because it removes those protections, United Star Ship **must never hold real keys or real funds**.
 It is not a consumer wallet.
-By default it only claims `window.ethereum` when no other provider is present, so it **coexists with MetaMask through EIP-6963** (`inc.callister.mjolnir`, `isMetaMask: false`) rather than replacing it. The provider is always reachable as `window.mjolnirEthereum`.
+By default it only claims `window.ethereum` when no other provider is present, so it **coexists with MetaMask through EIP-6963** (`inc.callister.unitedstarship`, `isMetaMask: false`) rather than replacing it. The provider is always reachable as `window.ussEthereum`.
 
 ## What this cut proves
 
 - EIP-1193 `request`, event listeners, standard error codes, and opt-in legacy `window.ethereum` injection.
-- EIP-6963 discovery as `inc.callister.mjolnir` / “Mjolnir” with `isMetaMask: false` and `isMjolnir: true`.
-- Coexistence with other wallets: `window.ethereum` is only set when absent. The provider is always available as `window.mjolnirEthereum`; setting `localStorage['mjolnir:legacy-provider']='true'` opts into taking the legacy slot on the next page load.
+- EIP-6963 discovery as `inc.callister.unitedstarship` / “United Star Ship” with `isMetaMask: false` and `isUnitedStarShip: true`.
+- Coexistence with other wallets: `window.ethereum` is only set when absent. The provider is always available as `window.ussEthereum`; setting `localStorage['uss:legacy-provider']='true'` opts into taking the legacy slot on the next page load.
 - `eth_getBalance` and ERC-20 `balanceOf` always go to the active configured RPC, including when `chainId` is `0x1`.
 - Any HTTP(S) RPC, chain ID, duplicate chain ID, and ERC-20 address can be added. There is no known-token or known-network list.
 - Unknown RPC methods are passed through verbatim, including `anvil_*`, `hardhat_*`, `tenderly_*`, and `evm_*` methods.
@@ -89,30 +89,30 @@ anvil
 Set a local passphrase to encrypt the vault, then confirm the active account's native balance. On any local test page, collect the EIP-6963 provider and request access:
 
 ```js
-let mjolnir;
+let uss;
 window.addEventListener('eip6963:announceProvider', ({ detail }) => {
-  if (detail.info.rdns === 'inc.callister.mjolnir') mjolnir = detail.provider;
+  if (detail.info.rdns === 'inc.callister.unitedstarship') uss = detail.provider;
 });
 window.dispatchEvent(new Event('eip6963:requestProvider'));
 
-await mjolnir.request({ method: 'eth_requestAccounts' });
-await mjolnir.request({ method: 'eth_getBalance', params: [(await mjolnir.request({ method: 'eth_accounts' }))[0], 'latest'] });
-await mjolnir.request({
+await uss.request({ method: 'eth_requestAccounts' });
+await uss.request({ method: 'eth_getBalance', params: [(await uss.request({ method: 'eth_accounts' }))[0], 'latest'] });
+await uss.request({
   method: 'eth_sendTransaction',
   params: [{
-    from: (await mjolnir.request({ method: 'eth_accounts' }))[0],
+    from: (await uss.request({ method: 'eth_accounts' }))[0],
     to: '0x000000000000000000000000000000000000dEaD',
     value: '0x1',
   }],
 });
 ```
 
-Fork chain 1 by adding a network whose chain ID is `1` and RPC URL is the fork endpoint. The balance shown by Mjolnir will still be the result of `eth_getBalance` from that endpoint. Add a forked ERC-20 from the Tokens tab; metadata probing and `balanceOf` also use that same endpoint.
+Fork chain 1 by adding a network whose chain ID is `1` and RPC URL is the fork endpoint. The balance shown by United Star Ship will still be the result of `eth_getBalance` from that endpoint. Add a forked ERC-20 from the Tokens tab; metadata probing and `balanceOf` also use that same endpoint.
 
 The blAIcos integration surface is standard and intentionally frictionless after one approval:
 
 ```js
-await mjolnir.request({
+await uss.request({
   method: 'wallet_addEthereumChain',
   params: [{
     chainId: '0x1',
@@ -121,8 +121,8 @@ await mjolnir.request({
     nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
   }],
 });
-await mjolnir.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x1' }] });
-await mjolnir.request({
+await uss.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x1' }] });
+await uss.request({
   method: 'wallet_watchAsset',
   params: [{ type: 'ERC20', options: { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', symbol: 'USDC', decimals: 6 } }],
 });
@@ -166,11 +166,11 @@ Automated Chrome runners do not reliably load unpacked MV3 extensions, so this b
 1. Run `npm ci && npm run check && npm run package`.
 2. Start a chain-1 fork: `anvil --fork-url "$YOUR_ARCHIVE_RPC" --chain-id 1`. Keep it bound to localhost.
 3. Open `chrome://extensions`, enable Developer mode, click **Load unpacked**, and select the generated `dist/` directory. Confirm Chrome reports no manifest or service-worker errors.
-4. Open Mjolnir and set up an account with a disposable passphrase: create a new wallet (generating a Secret Recovery Phrase), restore one by Secret Recovery Phrase, or import Anvil account zero (`0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80`) by private key. Confirm the permanent hazard-amber **DEV WALLET - TEST KEYS ONLY** banner remains visible on every popup screen.
+4. Open United Star Ship and set up an account with a disposable passphrase: create a new wallet (generating a Secret Recovery Phrase), restore one by Secret Recovery Phrase, or import Anvil account zero (`0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80`) by private key. Confirm the permanent hazard-amber **DEV WALLET - TEST KEYS ONLY** banner remains visible on every popup screen.
 5. Add `http://127.0.0.1:8545` as a network with chain ID `1`, then select it. Confirm the displayed address balance matches `cast balance <address> --rpc-url http://127.0.0.1:8545`.
 6. Change that balance through the fork (`cast rpc anvil_setBalance <address> 0x21e19e0c9bab2400000 --rpc-url http://127.0.0.1:8545`), refresh the popup, and confirm the new value appears. This proves chain-1 balance reads use the configured fork rather than a hosted API.
 7. From Tokens, add a contract that exists in the fork - mainnet USDC (`0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48`) is convenient. Confirm it is accepted on the chain-1 fork and `balanceOf` matches a direct `cast call` against the same RPC. For plain non-forked Anvil, deploy any ERC-20 and add its address instead.
-8. Serve `tests/fixtures/dapp.html` from localhost, connect through the discovered `inc.callister.mjolnir` EIP-6963 provider, and approve the site. Confirm `window.ethereum` was not replaced if another wallet was already present.
+8. Serve `tests/fixtures/dapp.html` from localhost, connect through the discovered `inc.callister.unitedstarship` EIP-6963 provider, and approve the site. Confirm `window.ethereum` was not replaced if another wallet was already present.
 9. Submit the example `eth_sendTransaction`, approve the extension window, and confirm the returned hash/receipt on Anvil. Repeat once with explicit `gasPrice` to cover legacy signing; the default path covers EIP-1559.
 10. Exercise `personal_sign`, `eth_signTypedData_v4`, `wallet_addEthereumChain`, `wallet_switchEthereumChain`, and `wallet_watchAsset`; approve each request and verify the result in the popup/dapp.
 11. From **Approvals**, scan the fork (start with **Whole chain** on a short local chain, or the fork-point default on a fork). Grant an unlimited ERC-20 approval and an NFT `setApprovalForAll` beforehand, confirm both appear with the `UNLIMITED` / `All items` flags, revoke them, and confirm `cast call` reports `allowance() == 0` and `isApprovedForAll() == false` against the same RPC.
@@ -183,25 +183,25 @@ Record the Chrome version, fork command (with secrets removed), transaction hash
 npm run package
 ```
 
-This creates `artifacts/mjolnir-0.1.0.zip` containing only the bundled MV3 extension. Production output contains no remote scripts, `eval`, source-map fetches, or CDN assets.
+This creates `artifacts/united-star-ship-0.1.0.zip` containing only the bundled MV3 extension. Production output contains no remote scripts, `eval`, source-map fetches, or CDN assets.
 
 ### Store submission assets
 
 The full Chrome Web Store submission kit is prepared in [`store/`](store/) and [`docs/`](docs/); the maintainer's remaining step is a guided dashboard flow (see the submission runbook noted below):
 
-- **Listing copy** - [`store/LISTING.md`](store/LISTING.md): name, <=132-char summary, Developer Tools category, full description (with the "why Mjolnir vs MetaMask" narrative above), single-purpose statement, and paste-ready justifications for every permission and host permission.
-- **Privacy policy** - [`store/PRIVACY.md`](store/PRIVACY.md) plus the hostable [`docs/privacy.html`](docs/privacy.html) (served via GitHub Pages at `https://darkartistry.github.io/unsafe-wallet/privacy.html`).
+- **Listing copy** - [`store/LISTING.md`](store/LISTING.md): name, <=132-char summary, Developer Tools category, full description (with the "why United Star Ship vs MetaMask" narrative above), single-purpose statement, and paste-ready justifications for every permission and host permission.
+- **Privacy policy** - [`store/PRIVACY.md`](store/PRIVACY.md) plus the hostable [`docs/privacy.html`](docs/privacy.html) (served via GitHub Pages at `https://callister-inc.github.io/mjolnir/privacy.html`).
 - **Data-safety answers** - [`store/DATA-SAFETY.md`](store/DATA-SAFETY.md) for the dashboard's data-use form.
 - **Brand + icons** - [`store/BRAND.md`](store/BRAND.md) (rationale), the manifest icon set `public/icons/icon-{16,32,48,128}.png`, the 128 store icon and promo/marquee tiles in [`store/assets/`](store/assets/). All are generated from `public/icon.svg` via `npm run brand`.
 - **Store screenshots** - [`store/screenshots/`](store/screenshots/): 1280x800 shots of the create-wallet backup step, the multi-account switcher, the network switcher with logos, the token list with logos, the live RPC balance, the onboarding hero, and the approvals inspector (list and revoke).
 
 ### Captain decision required: listed vs unlisted
 
-The authoritative product plan warns that a public wallet able to sign chain-1 transactions with the consumer guardrails removed may draw review scrutiny, and the rebrand to “Mjolnir” does not change that: the capability is the same, only the name is calmer, which is precisely why the hazard banner stays on every screen. **Do not choose the listing visibility implicitly.** The reliable MVP distribution path is an **unlisted Chrome Web Store listing**; the captain must decide listed vs unlisted before submission. Load-unpacked remains the primary development path.
+The authoritative product plan warns that a public wallet able to sign chain-1 transactions with the consumer guardrails removed may draw review scrutiny, and the rebrand to “United Star Ship” does not change that: the capability is the same, only the name is calmer, which is precisely why the hazard banner stays on every screen. **Do not choose the listing visibility implicitly.** The reliable MVP distribution path is an **unlisted Chrome Web Store listing**; the captain must decide listed vs unlisted before submission. Load-unpacked remains the primary development path.
 
 ## Security posture and MVP limits
 
-- Warn, do not block: Mjolnir does not decide whether an endpoint, chain ID, token, RPC method, or transaction is safe.
+- Warn, do not block: United Star Ship does not decide whether an endpoint, chain ID, token, RPC method, or transaction is safe.
 - Full BIP-39 HD wallet: multiple accounts, seed-phrase and private-key import, and reveal seed / show private key behind the passphrase, all restorable from your own Secret Recovery Phrase; the remaining limits are no developer-run cloud recovery service, no hardware wallet, no cloud sync, no simulation, no phishing detection, and no production-vault claims.
 - Unlock state is intentionally lost with the offscreen document/browser session.
 - The broad host permission is necessary because the user may configure any RPC hostname. No other destination is compiled into runtime code.
@@ -210,9 +210,9 @@ The authoritative product plan warns that a public wallet able to sign chain-1 t
 
 ## Brand, onboarding, and the 3D mascot
 
-- The visual identity is a **voxel brain-hammer** (AI brain + developer's hammer) on a cool graphite/steel palette with a single hazard-amber accent, deliberately distinct from MetaMask. See [`store/BRAND.md`](store/BRAND.md); all marks are generated from one source (`scripts/make-logo.mjs`, `npm run brand`).
+- The visual identity is **the courier**: an original faceted exploration starship - a flat broad delta hull, upswept wingtips, twin canted fins - on a cool graphite/steel palette with a single hazard-amber accent, deliberately distinct from MetaMask and modelled on no existing franchise ship. See [`store/BRAND.md`](store/BRAND.md); all marks are generated from one source (`scripts/make-logo.mjs`, `npm run brand`).
 - First install opens an **onboarding hero page** (`onboarding.html`) with the "test keys only" warning, the value proposition, and the create-or-import wallet setup flow.
-- That hero shows an animated **3D mascot** built with three.js, lazy-loaded and code-split (`dist/mascot.js`) so it never touches the popup or service-worker path; it degrades to the static logo when WebGL is unavailable. Build details and how to swap the model are in [`docs/3d-mascot.md`](docs/3d-mascot.md).
+- That hero shows an animated **3D mascot** built with three.js - the same ship, which turns a full 360 degrees to keep its nose on your cursor and drifts when you leave it alone. It is lazy-loaded and code-split (`dist/mascot.js`) so it never touches the popup or service-worker path, and it degrades to the static logo when WebGL is unavailable. Build details and how to swap the model are in [`docs/3d-mascot.md`](docs/3d-mascot.md).
 
 ## Scripts
 

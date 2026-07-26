@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Mjolnir",
+  "name": "United Star Ship",
   "version": "0.1.0",
   "author": "Callister Inc",
   "description": "Guardrail-free HD Ethereum dev wallet for local and forked chains - any network, any RPC. Test keys only: never import real funds.",
@@ -11,7 +11,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Mjolnir - dev wallet, test keys only",
+    "default_title": "United Star Ship - dev wallet, test keys only",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",

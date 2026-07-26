@@ -1,8 +1,9 @@
-// Generates the Mjolnir brand system: a pixel/voxel brain-hammer emblem plus
-// the store promo tile and marquee lockup. The emblem is computed on a 32x32 voxel
-// grid (crisp at 128px) from geometry: a chrome brain (ellipse + sine-carved gyri,
-// directional shading) forms the striking head of a hammer; a steel handle with
-// hazard-amber grip bands drops below.
+// Generates the United Star Ship brand system: the pixel starship emblem plus the store
+// promo tile and marquee lockup. The emblem is the SAME ship as the 3D mascot in
+// src/mascot.ts, drawn from the same outlines - a broad flat delta hull, wings whose tips
+// angle up, twin canted tail fins, an amber cockpit and twin amber exhausts - rasterised
+// top-down onto a 32x32 pixel grid so it stays crisp at 128px and still reads at 16px.
+// The ship is original geometry for this project and is not modelled on any franchise ship.
 // Run: node scripts/make-logo.mjs
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -17,55 +18,82 @@ export const PALETTE = {
   steelHi: '#EAF2FB', // chrome highlight
   steel: '#9FB0C4',   // steel mid
   steelLo: '#5A6B80', // steel shadow
-  groove: '#2A3342',  // brain groove / outline
-  hazard: '#FFC400',  // hazard amber accent
+  groove: '#2A3342',  // outline, panel lines, recessed plating
+  hazard: '#FFC400',  // hazard amber accent: cockpit glass, exhaust plumes
   hazardLo: '#D89A00',
-  handle: '#8A5A2B',  // wooden handle core (matches the 3D mascot's wood: 0x8a5a2b)
-  handleHi: '#A06E38', // sunlit grain highlight
-  handleLo: '#6A4320', // handle shadow / grain (matches the mascot's woodLo: 0x6a4320)
 };
 
 const N = 32;
 
+// --- the ship, in its own model units (x = beam, z = length, nose at +z) ----------------
+// These are the same outlines the 3D mascot is built from (src/mascot.ts), so the static
+// mark and the animated hero are one ship seen two ways.
+const HULL = [[0, 11], [2.6, 9.0], [5.0, 5.2], [7.2, 1.6], [8.6, -1.2], [8.6, -6], [5, -8],
+  [2.4, -5.2], [0, -3.4], [-2.4, -5.2], [-5, -8], [-8.6, -6], [-8.6, -1.2], [-7.2, 1.6],
+  [-5.0, 5.2], [-2.6, 9.0]];
+// wingtips as they project from above once hinged up (they foreshorten a little)
+const TIP_R = [[8.6, -1.2], [11.9, -3.4], [11.6, -5.8], [8.6, -6]];
+const SPINE = [[0, 9.0], [1.35, 5.4], [1.65, -1.4], [1.05, -6.4], [-1.05, -6.4], [-1.65, -1.4], [-1.35, 5.4]];
+const CANOPY = [[0, 8.2], [0.95, 6.2], [0.8, 4.8], [-0.8, 4.8], [-0.95, 6.2]];
+// a canted fin, seen from above: it leans outboard, so its top edge sits outboard of its root
+const FIN_R = [[5.4, -1.2], [5.4, -4.8], [7.4, -4.4], [7.4, -1.6]];
+const HATCH_R = [[2.1, 2.6], [4.3, -0.4], [4.0, -1.9], [2.1, -0.8]];
+const CHINE_R = [[1.5, 7.8], [3.0, 4.2], [2.6, 3.6], [1.4, 7.2]];
+const EXHAUST_R = [[1.9, -5.6], [4.3, -5.6], [4.3, -7.2], [1.9, -7.2]];
+
+const mirror = (poly) => poly.map(([x, z]) => [-x, z]);
+// model space -> the 32x32 pixel grid: the ship fills the tile edge to edge with a 1px
+// margin for the dark outline the emblem gets at the end.
+const gx = (x) => 15.5 + x * (14.9 / 12);
+const gy = (z) => 3.4 + (11 - z) * (25 / 19);
+
+function inside(poly, px, py) {
+  let hit = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, zi] = poly[i], [xj, zj] = poly[j];
+    const ax = gx(xi), ay = gy(zi), bx = gx(xj), by = gy(zj);
+    if ((ay > py) !== (by > py) && px < ax + ((py - ay) / (by - ay)) * (bx - ax)) hit = !hit;
+  }
+  return hit;
+}
+
 function buildGrid() {
   const grid = Array.from({ length: N }, () => Array(N).fill(null));
-  const set = (x, y, c) => { if (x >= 0 && x < N && y >= 0 && y < N && c) grid[y][x] = c; };
-
-  // hammer handle (drawn first, brain overlaps on top). Cylindrical wood shading:
-  // shadow on both edges, a sunlit grain highlight just inside the left edge.
-  const handleShade = { 14: PALETTE.handleLo, 15: PALETTE.handleHi, 16: PALETTE.handle, 17: PALETTE.handleLo };
-  for (let y = 15; y <= 28; y++) for (let x = 14; x <= 17; x++) {
-    set(x, y, handleShade[x]);
-  }
-  for (const by of [18, 19, 23, 24]) for (let x = 14; x <= 17; x++) set(x, by, (x === 17 ? PALETTE.hazardLo : PALETTE.hazard));
-  set(14, 28, null); set(17, 28, null);
-
-  // brain / hammer head (ellipse, flat bottom = striking face)
-  const cx = 15.5, cy = 9.6, rx = 11.2, ry = 7.4, flatBottom = 15;
-  const inHead = (x, y) => {
-    const nx = (x + 0.5 - cx) / rx, ny = (y + 0.5 - cy) / ry;
-    if (y + 0.5 > flatBottom) return false;
-    return nx * nx + ny * ny <= 1;
+  const paint = (poly, color) => {
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      if (inside(poly, x + 0.5, y + 0.5)) grid[y][x] = color;
+    }
   };
-  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    if (!inHead(x, y)) continue;
-    const dx = (x + 0.5 - cx) / rx, dy = (y + 0.5 - cy) / ry;
-    const light = -dx * 0.55 - dy * 0.95;
-    let c = PALETTE.steel;
-    if (light > 0.5) c = PALETTE.steelHi; else if (light < -0.35) c = PALETTE.steelLo;
-    set(x, y, c);
-  }
-  for (const [sx, sy] of [[11, 4], [12, 4], [13, 4], [10, 5], [11, 5], [12, 5], [14, 3]]) if (inHead(sx, sy)) set(sx, sy, PALETTE.steelHi);
 
-  // gyri grooves (interior only) so it reads as a brain
+  // hull deck, then the parts that sit on it, in draw order
+  for (const poly of [HULL, mirror(HULL)]) paint(poly, PALETTE.steel);
+  for (const poly of [TIP_R, mirror(TIP_R)]) paint(poly, PALETTE.steelHi);
+
+  // directional shading: light from the upper left. The starboard (right) half of the deck
+  // drops to the shadow tone, and the port leading edge catches the highlight.
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    if (!inHead(x, y)) continue;
-    if (!inHead(x - 1, y) || !inHead(x + 1, y) || !inHead(x, y - 1) || !inHead(x, y + 1)) continue;
-    const wave = Math.sin(x * 0.95 + Math.cos(y * 0.8) * 1.7 + y * 0.5);
-    const centralFold = Math.abs(x + 0.5 - cx) < 0.9 && y < flatBottom - 1;
-    if (wave > 0.82 || centralFold) set(x, y, PALETTE.groove);
+    if (grid[y][x] !== PALETTE.steel) continue;
+    if (x > 15 && !inside(HULL, x + 0.5, y + 0.5)) grid[y][x] = PALETTE.steelLo;
+    else if (x > 17) grid[y][x] = PALETTE.steelLo;
   }
-  for (let x = 0; x < N; x++) if (inHead(x, flatBottom - 1)) set(x, flatBottom - 1, PALETTE.steelLo);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    if (!grid[y][x] || grid[y][x] === PALETTE.steelHi) continue;
+    const edgeLeft = !grid[y][x - 1] || !(grid[y - 1] && grid[y - 1][x - 1]);
+    if (edgeLeft && x < 16) grid[y][x] = PALETTE.steelHi;
+  }
+
+  // panel detail, fins, spine, then the two amber accents last so nothing overpaints them
+  for (const poly of [HATCH_R, mirror(HATCH_R), CHINE_R, mirror(CHINE_R)]) paint(poly, PALETTE.groove);
+  for (const poly of [FIN_R, mirror(FIN_R)]) paint(poly, PALETTE.steelHi);
+  paint(SPINE, PALETTE.steel);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    if (grid[y][x] === PALETTE.steel && inside(SPINE, x + 0.5, y + 0.5) && x <= 15) grid[y][x] = PALETTE.steelHi;
+  }
+  for (const poly of [EXHAUST_R, mirror(EXHAUST_R)]) paint(poly, PALETTE.hazardLo);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    if (grid[y][x] === PALETTE.hazardLo && x < 16) grid[y][x] = PALETTE.hazard;
+  }
+  paint(CANOPY, PALETTE.hazard);
 
   // 1px dark outline around the emblem
   const snap = grid.map((r) => r.slice());
@@ -135,7 +163,7 @@ function promoSVG(W, H, opts = {}) {
   <rect width="${W}" height="${H}" fill="url(#glow)"/>
   <rect x="0" y="0" width="8" height="${H}" fill="${PALETTE.hazard}"/>
   ${emblemRects(scale, ex, ey)}
-  <text x="${tx}" y="${H / 2 - subSize}" font-family="'Helvetica Neue',Arial,sans-serif" font-weight="800" font-size="${titleSize}" fill="#F4F8FD" letter-spacing="-1"><tspan fill="${PALETTE.hazard}">M</tspan>jolnir</text>
+  <text x="${tx}" y="${H / 2 - subSize}" font-family="'Helvetica Neue',Arial,sans-serif" font-weight="800" font-size="${titleSize}" fill="#F4F8FD" letter-spacing="-1"><tspan fill="${PALETTE.hazard}">U</tspan>nited Star Ship</text>
   <text x="${tx + 2}" y="${H / 2 + Math.round(subSize * 0.5)}" font-family="'Helvetica Neue',Arial,sans-serif" font-weight="600" font-size="${subSize}" fill="#9DB0C6">${opts.subtitle ?? 'Guardrail-free dev wallet for forked-chain testing'}</text>
   ${opts.chip === false ? '' : `<g transform="translate(${tx + 2}, ${H / 2 + subSize + 14})">
     <rect width="${opts.chipW ?? 300}" height="${Math.round(subSize * 1.5)}" rx="7" fill="#241A00" stroke="${PALETTE.hazard}" stroke-opacity="0.5"/>
@@ -149,6 +177,6 @@ const icon = iconSVG();
 await writeFile(resolve(root, 'public/icon.svg'), icon + '\n');
 await mkdir(resolve(root, 'public/brand'), { recursive: true });
 await writeFile(resolve(root, 'public/brand/mark.svg'), icon + '\n');
-await writeFile(resolve(root, 'public/brand/promo-440x280.svg'), promoSVG(440, 280, { emblem: 118, title: 30, sub: 15, gap: 20, ex: 26, subtitle: 'Dev wallet for forked chains', chipText: '⚠ TEST KEYS ONLY', chipW: 168 }) + '\n');
-await writeFile(resolve(root, 'public/brand/marquee-1400x560.svg'), promoSVG(1400, 560, { emblem: 300, title: 92, sub: 28, gap: 66, ex: 110, subtitle: 'Guardrail-free dev wallet for local and forked chains', chipText: '⚠ TEST KEYS ONLY - never import real funds', chipW: 640 }) + '\n');
+await writeFile(resolve(root, 'public/brand/promo-440x280.svg'), promoSVG(440, 280, { emblem: 112, title: 25, sub: 13.5, gap: 18, ex: 24, subtitle: 'Dev wallet for forked chains', chipText: '⚠ TEST KEYS ONLY', chipW: 168 }) + '\n');
+await writeFile(resolve(root, 'public/brand/marquee-1400x560.svg'), promoSVG(1400, 560, { emblem: 300, title: 78, sub: 28, gap: 66, ex: 110, subtitle: 'Guardrail-free dev wallet for local and forked chains', chipText: '⚠ TEST KEYS ONLY - never import real funds', chipW: 640 }) + '\n');
 console.log('wrote public/icon.svg, public/brand/{mark,promo-440x280,marquee-1400x560}.svg');

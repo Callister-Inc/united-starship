@@ -2,16 +2,16 @@ import { normalizeProviderRequest } from './provider-router';
 
 type Listener = (...args: unknown[]) => void;
 
-class MjolnirEthereumProvider {
+class UnitedStarShipProvider {
   readonly isMetaMask = false;
-  readonly isMjolnir = true;
+  readonly isUnitedStarShip = true;
   selectedAddress: string | null = null;
   chainId: string | null = null;
   private listeners = new Map<string, Set<Listener>>();
 
   constructor() {
     window.addEventListener('message', (event: MessageEvent) => {
-      if (event.source !== window || event.data?.target !== 'MJOLNIR_PAGE_EVENT') return;
+      if (event.source !== window || event.data?.target !== 'USS_PAGE_EVENT') return;
       const { event: name, data } = event.data as { event: string; data: unknown };
       if (name === 'chainChanged') this.chainId = String(data);
       if (name === 'accountsChanged') this.selectedAddress = Array.isArray(data) ? (data[0] ?? null) : null;
@@ -25,17 +25,17 @@ class MjolnirEthereumProvider {
     return new Promise((resolve, reject) => {
       const timeout = window.setTimeout(() => {
         window.removeEventListener('message', receive);
-        reject(this.error(4900, 'Mjolnir did not respond'));
+        reject(this.error(4900, 'United Star Ship did not respond'));
       }, 120_000);
       const receive = (event: MessageEvent) => {
-        if (event.source !== window || event.data?.target !== 'MJOLNIR_PAGE_RESPONSE' || event.data.id !== id) return;
+        if (event.source !== window || event.data?.target !== 'USS_PAGE_RESPONSE' || event.data.id !== id) return;
         window.clearTimeout(timeout);
         window.removeEventListener('message', receive);
         if (event.data.error) reject(this.error(event.data.error.code, event.data.error.message, event.data.error.data));
         else resolve(event.data.result);
       };
       window.addEventListener('message', receive);
-      window.postMessage({ target: 'MJOLNIR_PAGE_REQUEST', id, method: request.method, params: request.params }, '*');
+      window.postMessage({ target: 'USS_PAGE_REQUEST', id, method: request.method, params: request.params }, '*');
     });
   }
 
@@ -63,20 +63,21 @@ class MjolnirEthereumProvider {
   }
 }
 
-const provider = new MjolnirEthereumProvider();
+const provider = new UnitedStarShipProvider();
 const info = Object.freeze({
   uuid: '5aa95d65-0f1f-4c63-8f49-7610f1f61d21',
-  name: 'Mjolnir',
-  // The brain-hammer brand mark: steel brain head, brown wooden handle, hazard-amber grip.
-  icon: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%23141a25'/><rect x='29' y='30' width='6' height='26' rx='2' fill='%238a5a2b'/><rect x='29' y='38' width='6' height='6' fill='%23ffc400'/><path d='M14 26c0-8 8-14 18-14s18 6 18 14c0 4-3 6-7 6H21c-4 0-7-2-7-6Z' fill='%239fb0c4'/><path d='M32 12v20' stroke='%232a3342' stroke-width='2'/><path d='M22 20c3 2 3 6 0 8M42 20c-3 2-3 6 0 8' stroke='%232a3342' stroke-width='1.6' fill='none'/></svg>",
-  rdns: 'inc.callister.mjolnir',
+  name: 'United Star Ship',
+  // The brand mark, redrawn as vector: the courier's flat delta hull seen from above, with
+  // the amber cockpit and twin amber exhausts. Same ship as the emblem and the 3D mascot.
+  icon: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%23141a25'/><path d='M32 8 40 22 46 32 51 44 40 41 36 52 32 45 28 52 24 41 13 44 18 32 24 22Z' fill='%239fb0c4'/><path d='M32 8 36 15 35 44 32 45 29 44 28 15Z' fill='%23eaf2fb'/><path d='M46 32 51 44 44 42 43 34Z' fill='%23eaf2fb'/><path d='M18 32 13 44 20 42 21 34Z' fill='%23eaf2fb'/><path d='M32 15 34 20 34 25 30 25 30 20Z' fill='%23ffc400'/><rect x='24' y='40' width='5' height='4' fill='%23ffc400'/><rect x='35' y='40' width='5' height='4' fill='%23ffc400'/></svg>",
+  rdns: 'inc.callister.unitedstarship',
 });
 
 const announce = () => window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail: Object.freeze({ info, provider }) }));
 window.addEventListener('eip6963:requestProvider', announce);
 announce();
 
-Object.defineProperty(window, 'mjolnirEthereum', { value: provider, configurable: false, writable: false });
-if (!('ethereum' in window) || localStorage.getItem('mjolnir:legacy-provider') === 'true') {
+Object.defineProperty(window, 'ussEthereum', { value: provider, configurable: false, writable: false });
+if (!('ethereum' in window) || localStorage.getItem('uss:legacy-provider') === 'true') {
   Object.defineProperty(window, 'ethereum', { value: provider, configurable: true, writable: false });
 }

@@ -1,6 +1,6 @@
-const PAGE_REQUEST = 'MJOLNIR_PAGE_REQUEST';
-const PAGE_RESPONSE = 'MJOLNIR_PAGE_RESPONSE';
-const PAGE_EVENT = 'MJOLNIR_PAGE_EVENT';
+const PAGE_REQUEST = 'USS_PAGE_REQUEST';
+const PAGE_RESPONSE = 'USS_PAGE_RESPONSE';
+const PAGE_EVENT = 'USS_PAGE_EVENT';
 
 window.addEventListener('message', (event: MessageEvent) => {
   if (event.source !== window || event.data?.target !== PAGE_REQUEST) return;

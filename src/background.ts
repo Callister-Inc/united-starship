@@ -211,7 +211,7 @@ function requirePermission(origin: string, permissions: SitePermission[], addres
   // from-address is still checked against the active account in prepareTransaction.
   const permission = permissions.find((entry) => entry.origin === origin);
   if (!address || !permission) {
-    throw new ProviderRpcError(4100, 'This site is not connected to Mjolnir');
+    throw new ProviderRpcError(4100, 'This site is not connected to United Star Ship');
   }
   return permission;
 }
@@ -643,7 +643,7 @@ async function handleProvider(method: string, params: unknown[], origin: string,
       return connected && status.address ? [status.address] : [];
     }
     case 'requestAccounts': {
-      if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Unlock Mjolnir before connecting');
+      if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Unlock United Star Ship before connecting');
       await requestApproval({ kind: 'connect', origin, title: `Connect ${origin}`, payload: { account: status.address } });
       await savePermission(origin, status.address, tabId);
       await broadcast('accountsChanged', [status.address]);

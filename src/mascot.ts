@@ -1,101 +1,193 @@
-// Mjolnir 3D mascot: a pixel/voxel brain-hammer (AI brain + dev hammer).
-// Lazy-loaded (bundled as its own mascot.js) and mounted onto the onboarding/lock
+// United Star Ship 3D mascot: the "courier", a low-poly exploration dropship.
+// Lazy-loaded (bundled as its own mascot.js) and mounted onto the onboarding/popup/lock
 // hero only when WebGL is available; the static logo is the fallback.
 //
-// Behaviour (per the brand references):
-//  - CURSOR-FOLLOW: while the pointer is over the hero the mascot orients to face it
-//    (damped + clamped), the signature interaction.
-//  - ROTATE + CHANGE (idle): when the pointer is away it slowly spins and its glowing
-//    wireframe "hologram" overlay pulses in and out over the solid chrome voxels.
-//  - Ambient floating pixel cubes drift and tumble around it.
+// The ship is ORIGINAL geometry designed for this project (see store/BRAND.md): a broad,
+// very flat delta hull with a chamfered prow, wings whose tips angle up, twin
+// outward-canted tail fins, a raised dorsal spine with amber cockpit glass, and twin amber
+// exhausts sunk into the trailing edge. It is built from faceted, panel-lined plates -
+// flat-shaded, white/light-grey, deliberately hard-edged. It is NOT modelled on any
+// existing franchise ship: there is no disc saucer with outboard nacelles on pylons, and
+// it carries no insignia of any kind.
+//
+// Behaviour:
+//  - CURSOR-FOLLOW, FULL 360: the ship's nose always points at the pointer, all the way
+//    around the hero - the yaw target is the pointer's bearing on the ship's own ground
+//    plane, so it keeps turning instead of clamping at the edges, damped along the
+//    shortest arc so the wrap past +/-pi never snaps. It banks into its own turn.
+//  - DRIFT (idle): pointer still -> a slow yaw sweep, a bob, a lazy roll, and the glowing
+//    wireframe "hologram" overlay pulsing in and out over the solid panels.
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 const COLORS = {
-  steelHi: 0xdfe9f5,
-  steel: 0x9fb0c4,
-  steelLo: 0x64748a,
-  groove: 0x2f3947,
-  hazard: 0xffc400,
-  wood: 0x8a5a2b,   // wooden hammer handle
-  woodLo: 0x6a4320, // handle shadow / grain
-  holo: 0x8fd4ff,   // cool holographic wireframe (matches the steel/cyan reference)
+  hullHi: 0xdfe8f2,  // sunlit panel
+  hull: 0xaebbc9,    // main hull grey
+  hullLo: 0x7c8998,  // shaded panel
+  panel: 0x2f3947,   // panel lines, belly plating, nozzle housings
+  hazard: 0xffc400,  // exhaust plume, cockpit glass, wingtip nav lights
+  holo: 0x8fd4ff,    // holographic wireframe
 };
 
-type Vox = { x: number; y: number; z: number; color: number };
+// Ship dimensions (model units). Flat and broad is the whole point: a 24-wide span and a
+// 19-long hull against a deck only 1.7 deep.
+const LEN_NOSE = 11, LEN_TAIL = -8, SPAN = 8.6, TIP = 12.4, DECK = 1.7;
 
-// Wrinkle field: high on a gyrus (ridge), low in a sulcus (fold). Two hemispheres
-// mirrored across x, so it reads as a brain rather than a smooth blob.
-function wrinkle(x: number, y: number, z: number): number {
-  const hemi = Math.abs(x); // mirror the pattern on each hemisphere
-  return 0.5 * Math.sin(hemi * 2.1 + Math.sin(z * 1.6) * 1.4)
-       + 0.5 * Math.sin(z * 2.0 + y * 1.0 + 0.6);
-}
+type Pt = [number, number];
 
-function buildVoxels(): { steel: Vox[]; wood: Vox[]; hazard: Vox[] } {
-  const steel: Vox[] = [];
-  const wood: Vox[] = [];
-  const hazard: Vox[] = [];
-  // Brain / hammer head: a bumpy, lobed body that TAPERS toward the top into a
-  // pointy, triangular apex (wide striking base, narrow crown), with a central
-  // fissure and recessed gyri, sitting above the handle.
-  const rx = 4.6, ry = 3.5, rz = 3.9, cy = 2.2;
-  for (let x = -rx; x <= rx; x++) {
-    for (let y = -ry; y <= ry; y++) {
-      for (let z = -rz; z <= rz; z++) {
-        const ny = y / ry;
-        const taper = 1 - 0.44 * Math.max(0, ny); // shrink width toward the crown
-        const ex = x / (rx * taper), ey = ny, ez = z / (rz * taper);
-        const r2 = ex * ex + ey * ey + ez * ez;
-        if (r2 > 1.25) continue;
-        const w = wrinkle(x, y, z);            // [-1, 1]
-        const surfR = 1 + 0.14 * w;            // bump the surface out on ridges
-        if (r2 > surfR * surfR) continue;      // outside the bumpy skin
-        const isSurface = r2 > 0.46;
-        const sulcus = isSurface && w < -0.05;                        // a fold
-        const fissure = isSurface && Math.abs(x) < 0.75 && y > -ry * 0.15; // central cleft
-        const groove = sulcus || fissure;
-        let color = COLORS.steel;
-        if (groove) color = COLORS.groove;
-        else if (isSurface && y > 0.3 && x - z < 0.5) color = COLORS.steelHi;
-        else if (y < -1.2) color = COLORS.steelLo;
-        // recess groove cubes inward along the surface normal to carve real folds;
-        // the central fissure is recessed harder so the two hemispheres read.
-        let px = x, py = y, pz = z;
-        if (groove) {
-          const depth = fissure ? 1.15 : 0.72;
-          const nl = Math.hypot(ex, ey, ez) || 1;
-          px -= (ex / nl) * depth; py -= (ey / nl) * depth; pz -= (ez / nl) * depth;
-        }
-        steel.push({ x: px, y: py + cy, z: pz, color });
-      }
-    }
-  }
-  // Handle: a chunky 2x2 wooden column with a hazard grip band, clearly below the head.
-  for (let y = -1; y >= -6; y--) {
-    for (const hx of [-0.5, 0.5]) {
-      for (const hz of [-0.5, 0.5]) {
-        const band = y === -3 || y === -4;
-        if (band) hazard.push({ x: hx, y: y + cy, z: hz, color: COLORS.hazard });
-        else wood.push({ x: hx, y: y + cy, z: hz, color: (hx > 0 || hz > 0) ? COLORS.woodLo : COLORS.wood });
-      }
-    }
-  }
-  return { steel, wood, hazard };
-}
-
-function instanced(voxels: Vox[], material: THREE.Material, cube: THREE.BoxGeometry): THREE.InstancedMesh {
-  const mesh = new THREE.InstancedMesh(cube, material, voxels.length);
-  const m = new THREE.Matrix4();
-  const c = new THREE.Color();
-  voxels.forEach((v, i) => {
-    m.makeTranslation(v.x, v.y, v.z);
-    mesh.setMatrixAt(i, m);
-    mesh.setColorAt(i, c.setHex(v.color));
+// Build an extruded, chamfered plate from a 2D outline. `axis` says which world plane the
+// outline lies in: 'deck' = top-down (outline is beam/length, thickness vertical), 'fin' =
+// upright (outline is length/height, thickness across the beam).
+function plate(points: Pt[], thickness: number, axis: 'deck' | 'fin', bevel = 0.28): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  points.forEach(([a, b], i) => (i ? shape.lineTo(a, b) : shape.moveTo(a, b)));
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: Math.max(0.02, thickness - bevel * 2),
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 1,
+    curveSegments: 1,
   });
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  return mesh;
+  if (axis === 'deck') {
+    geo.rotateX(Math.PI / 2);
+    geo.translate(0, thickness / 2 - bevel, 0);
+  } else {
+    geo.rotateY(-Math.PI / 2);
+    geo.translate(thickness / 2 - bevel, 0, 0);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// --- outlines -------------------------------------------------------------
+// Main hull: a broad spade-shaped delta. Blunt chamfered prow, long sweeping leading edges
+// out to the wing joints, and a trailing edge notched deeply at the centre so the stern
+// reads as two swept tails rather than one flat slab.
+const HULL: Pt[] = [
+  [0, LEN_NOSE],
+  [2.6, LEN_NOSE - 2.0],
+  [5.0, 5.2],
+  [7.2, 1.6],
+  [SPAN, -1.2],
+  [SPAN, -6.0],
+  [5.0, LEN_TAIL],
+  [2.4, -5.2],
+  [0, -3.4],
+  [-2.4, -5.2],
+  [-5.0, LEN_TAIL],
+  [-SPAN, -6.0],
+  [-SPAN, -1.2],
+  [-7.2, 1.6],
+  [-5.0, 5.2],
+  [-2.6, LEN_NOSE - 2.0],
+];
+
+// One wingtip panel, in coordinates LOCAL to its wing joint (x = 0 at the joint) so it can
+// be hinged up about that joint instead of about the ship's centreline.
+const WINGTIP: Pt[] = [
+  [0, -1.2],
+  [TIP - SPAN, -3.4],
+  [TIP - SPAN - 0.4, -5.8],
+  [0, -6.0],
+];
+
+// Raised dorsal spine: a long narrow faceted ridge down the centre that reads as the
+// fuselage on top of the flat delta, with the cockpit at its forward end.
+const SPINE: Pt[] = [
+  [0, 9.0],
+  [1.35, 5.4],
+  [1.65, -1.4],
+  [1.05, -6.4],
+  [-1.05, -6.4],
+  [-1.65, -1.4],
+  [-1.35, 5.4],
+];
+
+// One tail fin, in the length/height plane (x = length aft, y = height): taller than it is
+// long, with a raked leading edge and a flat clipped top.
+const FIN: Pt[] = [
+  [0, 0],
+  [-3.4, 0],
+  [-3.7, 5.2],
+  [-2.0, 5.2],
+];
+
+function flat(color: number, metalness = 0.42, roughness = 0.46): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({ color, metalness, roughness, flatShading: true });
+}
+
+function buildShip(): { model: THREE.Group; parts: THREE.BufferGeometry[] } {
+  const model = new THREE.Group();
+  const parts: THREE.BufferGeometry[] = [];
+  const hullMat = flat(COLORS.hull);
+  const hiMat = flat(COLORS.hullHi);
+  const loMat = flat(COLORS.hullLo);
+  const panelMat = flat(COLORS.panel, 0.25, 0.72);
+  const hazardMat = new THREE.MeshStandardMaterial({
+    color: COLORS.hazard, metalness: 0.3, roughness: 0.4,
+    emissive: COLORS.hazard, emissiveIntensity: 0.75, flatShading: true,
+  });
+
+  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, parent: THREE.Object3D, place?: (m: THREE.Mesh) => void): THREE.Mesh => {
+    const mesh = new THREE.Mesh(geo, mat);
+    if (place) place(mesh);
+    parent.add(mesh);
+    return mesh;
+  };
+  const deckTop = DECK / 2;
+
+  // hull, plus a darker belly plate slung under it
+  add(plate(HULL, DECK, 'deck', 0.34), hullMat, model);
+  add(plate(HULL.map(([x, z]) => [x * 0.8, z * 0.84]) as Pt[], 0.45, 'deck', 0.2), panelMat, model,
+    (m) => { m.position.y = -DECK / 2 - 0.12; });
+
+  for (const side of [1, -1]) {
+    // wingtip: hinged up about its own wing joint, with a nav light riding on it
+    const joint = new THREE.Group();
+    joint.position.set(side * SPAN, 0, 0);
+    joint.rotation.z = side * -0.5; // dihedral: the tip lifts
+    model.add(joint);
+    add(plate(WINGTIP.map(([x, z]) => [x * side, z]) as Pt[], DECK * 0.58, 'deck', 0.2), hiMat, joint);
+    add(new THREE.BoxGeometry(0.42, 0.34, 0.8), hazardMat, joint,
+      (m) => { m.position.set(side * (TIP - SPAN - 0.75), 0.1, -5.2); });
+
+    // tail fin, canted outward, set aft on the hull
+    add(plate(FIN, 0.42, 'fin', 0.12), hullMat, model, (m) => {
+      m.position.set(side * 5.4, deckTop - 0.35, -1.2);
+      m.rotation.z = side * 0.4; // canted well out, so the pair reads from above
+    });
+
+    // exhaust: a nozzle recessed into the trailing edge, its plume the amber accent
+    add(new THREE.BoxGeometry(2.3, 1.9, 1.4), panelMat, model, (m) => { m.position.set(side * 3.1, 0, -5.9); });
+    add(new THREE.BoxGeometry(1.7, 1.25, 0.45), hazardMat, model, (m) => { m.position.set(side * 3.1, 0, -6.75); });
+
+    // dark inset panels on the deck: a hatch over the wing root and a slim shoulder chine
+    const hatch: Pt[] = [[2.1, 2.6], [4.3, -0.4], [4.0, -1.9], [2.1, -0.8]];
+    const chine: Pt[] = [[1.5, 7.8], [3.0, 4.2], [2.6, 3.6], [1.4, 7.2]];
+    for (const outline of [hatch, chine]) {
+      add(plate(outline.map(([x, z]) => [x * side, z]) as Pt[], 0.1, 'deck', 0.04),
+        panelMat, model, (m) => { m.position.y = deckTop - 0.02; });
+    }
+  }
+
+  // dorsal spine + amber cockpit glass sunk into its forward end
+  add(plate(SPINE, 1.4, 'deck', 0.3), hiMat, model, (m) => { m.position.y = deckTop + 0.3; });
+  add(plate([[0, 8.2], [0.95, 6.2], [0.8, 4.8], [-0.8, 4.8], [-0.95, 6.2]], 0.5, 'deck', 0.14), hazardMat, model,
+    (m) => { m.position.y = deckTop + 0.92; });
+
+  // bake a world-space copy of every panel for the wireframe "hologram" shell
+  model.updateMatrixWorld(true);
+  model.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (mesh.isMesh) parts.push(mesh.geometry.clone().applyMatrix4(mesh.matrixWorld));
+  });
+  // The hull runs from z = -8.4 aft to z = 11.5 forward, so shift it back onto its own
+  // centre (after baking, so the wireframe shell rides along): the ship then yaws about
+  // its middle instead of orbiting its nose.
+  model.position.z = -1.5;
+  return { model, parts };
 }
 
 function initMascot(): void {
@@ -106,8 +198,8 @@ function initMascot(): void {
   if (marked.__mounted) return;
 
   // Compact mode (the small popup / lock hero): cap DPR and framerate so the scene stays
-  // snappy in the popup, and pull the camera in a touch for a tighter frame. Full mode
-  // (the roomy onboarding hero) keeps the higher quality.
+  // snappy in the popup, and pull the camera in for a tighter frame. Full mode (the roomy
+  // onboarding hero) keeps the higher quality.
   const compact = hero.dataset.mascot === 'compact';
 
   let renderer: THREE.WebGLRenderer;
@@ -120,47 +212,56 @@ function initMascot(): void {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, compact ? 1.25 : 2));
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 100);
-  camera.position.set(0, 0.6, compact ? 13.5 : 15.5);
+  const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 200);
+  // Looking down on the ship at ~30 degrees: high enough to show the broad flat deck the
+  // design is about and to make a yaw sweep read as the nose swinging round the compass,
+  // low enough that the canted tail fins still stand up against the background.
+  const camY = compact ? 6.6 : 7.8, camZ = compact ? 11.4 : 13.5;
+  camera.position.set(0, camY, camZ);
+  camera.lookAt(0, 0, 0);
+  const sinTilt = camY / Math.hypot(camY, camZ);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.03).texture;
+  scene.environmentIntensity = 0.24;
 
-  scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x0a0d13, 0.7));
-  const key = new THREE.DirectionalLight(0xffffff, 2.4); key.position.set(5, 8, 9); scene.add(key);
-  const rim = new THREE.DirectionalLight(COLORS.hazard, 1.4); rim.position.set(-6, -1, -5); scene.add(rim);
+  scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x0a0d13, 0.5));
+  const key = new THREE.DirectionalLight(0xffffff, 1.25); key.position.set(-6, 10, 7); scene.add(key);
+  const rim = new THREE.DirectionalLight(COLORS.hazard, 1.15); rim.position.set(5, -2, -7); scene.add(rim);
 
-  const cube = new THREE.BoxGeometry(0.96, 0.96, 0.96);
-  const { steel, wood, hazard } = buildVoxels();
-  const steelMat = new THREE.MeshStandardMaterial({ metalness: 0.9, roughness: 0.32 });
-  const woodMat = new THREE.MeshStandardMaterial({ metalness: 0.05, roughness: 0.85 }); // matte wood
-  const hazardMat = new THREE.MeshStandardMaterial({ color: COLORS.hazard, metalness: 0.35, roughness: 0.45, emissive: COLORS.hazard, emissiveIntensity: 0.35 });
-  const wireMat = new THREE.MeshBasicMaterial({ color: COLORS.holo, wireframe: true, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false });
+  const { model, parts } = buildShip();
+  // One wireframe shell over the whole ship, for the "hologram" pulse.
+  const wireMat = new THREE.MeshBasicMaterial({
+    color: COLORS.holo, wireframe: true, transparent: true, opacity: 0,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  for (const geo of parts) model.add(new THREE.Mesh(geo, wireMat));
 
-  const model = new THREE.Group();
-  const steelMesh = instanced(steel, steelMat, cube);
-  const woodMesh = instanced(wood, woodMat, cube);
-  const hazardMesh = instanced(hazard, hazardMat, cube);
-  const wireCube = new THREE.BoxGeometry(0.96, 0.96, 0.96);
-  const wireMesh = instanced([...steel, ...wood, ...hazard], wireMat, wireCube);
-  model.add(steelMesh, woodMesh, hazardMesh, wireMesh);
-  model.scale.setScalar(0.74); // 20% smaller than the previous framing
-  scene.add(model);
+  // Three nested frames so the ship banks around its OWN long axis (inner z-roll) while
+  // yawing and pitching in world space: pitch(outer) -> yaw(mid) -> bank(inner).
+  const pitchGroup = new THREE.Group();
+  const yawGroup = new THREE.Group();
+  const bankGroup = new THREE.Group();
+  bankGroup.add(model);
+  yawGroup.add(bankGroup);
+  pitchGroup.add(yawGroup);
+  pitchGroup.scale.setScalar(0.46);
+  scene.add(pitchGroup);
 
   // interaction state
-  let targetYaw = 0, targetPitch = 0, yaw = 0, pitch = 0;
+  let targetYaw = 0, yaw = 0, pitch = 0, targetPitch = 0, bank = 0, targetBank = 0;
   let lastMove = -10;
   const clock = new THREE.Clock();
-  // Track the pointer anywhere within the surface (the whole popup / onboarding page),
-  // orienting the mascot toward the cursor relative to the hero's centre - so it follows
-  // you even while you move over the wallet controls below it, not just over the canvas.
+  // Track the pointer anywhere within the surface (the whole popup / onboarding page), so
+  // the ship keeps flying toward you while you move over the wallet controls below it.
+  // The pointer's offset from the hero centre is read as a bearing on the ship's own
+  // ground plane, which is what gives the unclamped, full-circle turn.
   const onPointer = (e: PointerEvent) => {
     const r = hero.getBoundingClientRect();
-    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-    const nx = (e.clientX - cx) / (Math.max(window.innerWidth, r.width) / 2);
-    const ny = (e.clientY - cy) / (Math.max(window.innerHeight, r.height) / 2);
-    targetYaw = THREE.MathUtils.clamp(nx, -1.4, 1.4) * 0.7;
-    targetPitch = THREE.MathUtils.clamp(ny, -1.4, 1.4) * 0.4;
+    const sx = (e.clientX - (r.left + r.width / 2)) / (Math.max(window.innerWidth, r.width) / 2);
+    const sy = (e.clientY - (r.top + r.height / 2)) / (Math.max(window.innerHeight, r.height) / 2);
+    targetYaw = Math.atan2(sx * sinTilt, sy);
+    targetPitch = 0.14 - Math.min(1, Math.hypot(sx, sy)) * 0.22; // noses down to reach out
     lastMove = clock.getElapsedTime();
   };
   window.addEventListener('pointermove', onPointer, { passive: true });
@@ -185,17 +286,25 @@ function initMascot(): void {
     if (minFrameGap && t - lastFrame < minFrameGap) return;
     lastFrame = t;
     const idle = t - lastMove > 1.1;
-    let tYaw = targetYaw, tPitch = targetPitch;
-    if (idle) { tYaw = t * 0.5; tPitch = Math.sin(t * 0.7) * 0.14; } // rotate when untouched
-    // shortest-path damping for continuous yaw
-    yaw += Math.sin(tYaw - yaw) * 0.06 + (idle ? 0.006 : 0);
-    pitch += (tPitch - pitch) * 0.08;
-    model.rotation.y = yaw;
-    model.rotation.x = pitch;
-    model.position.y = 0.4 + (idle ? Math.sin(t * 1.5) * 0.22 : 0); // gentle bob
+    if (idle) {
+      targetYaw = t * 0.4; // slow sweep round the compass
+      targetPitch = Math.sin(t * 0.55) * 0.1;
+      targetBank = Math.sin(t * 0.4) * 0.26;
+    }
+    // Shortest-arc damping on an unclamped angle: the turn never snaps as it wraps past
+    // +/-pi, and the ship banks into whichever way it is actually turning.
+    const step = Math.atan2(Math.sin(targetYaw - yaw), Math.cos(targetYaw - yaw)) * 0.09;
+    yaw += step;
+    if (!idle) targetBank = THREE.MathUtils.clamp(-step * 7, -0.5, 0.5);
+    pitch += (targetPitch - pitch) * 0.07;
+    bank += (targetBank - bank) * 0.07;
+    yawGroup.rotation.y = yaw;
+    pitchGroup.rotation.x = pitch;
+    bankGroup.rotation.z = bank;
+    pitchGroup.position.y = idle ? Math.sin(t * 1.3) * 0.3 : 0; // gentle bob
 
     // "changing": the holographic wireframe pulses, strongest when idle
-    wireMat.opacity = (idle ? 0.5 : 0.18) * (0.5 + 0.5 * Math.sin(t * 1.8));
+    wireMat.opacity = (idle ? 0.24 : 0.08) * (0.5 + 0.5 * Math.sin(t * 1.8));
 
     renderer.render(scene, camera);
     if (!ready) { ready = true; hero!.classList.add('webgl-ready'); }
