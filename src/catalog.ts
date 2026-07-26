@@ -28,7 +28,7 @@ export interface CatalogToken {
 }
 
 // Public, well-known default RPCs. The user can always point a network at their own fork
-// RPC instead (e.g. a blAIcos /rpc/<fork_id> endpoint); these are just sensible defaults.
+// RPC instead (a local node, a fork endpoint, or their own provider); these are just sensible defaults.
 export const NETWORK_CATALOG: CatalogNetwork[] = [
   { key: 'ethereum', name: 'Ethereum Mainnet', chainId: '0x1', symbol: 'ETH', rpcUrl: 'https://ethereum-rpc.publicnode.com', explorer: 'https://etherscan.io', logo: 'logos/networks/ethereum.svg' },
   { key: 'sepolia', name: 'Sepolia', chainId: '0xaa36a7', symbol: 'ETH', rpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com', explorer: 'https://sepolia.etherscan.io', logo: 'logos/networks/sepolia.svg', testnet: true },

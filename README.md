@@ -1,6 +1,6 @@
 # United Starship
 
-**United Starship is a powerful Ethereum wallet that does exactly what you tell it.**
+**United Starship is a powerful EVM wallet that does exactly what you tell it.**
 A full BIP-39 HD wallet - multiple accounts, import by Secret Recovery Phrase or by private key - with full control over every network, RPC endpoint and token it touches, and a token-approvals inspector that works on any chain you can reach. It is a from-scratch Manifest V3 Chrome extension, published by Callister Inc.
 
 Point it at a local node, a fork, or a live chain: it connects to the RPC you configure and passes your calls through **verbatim**, cheat methods included. It does not substitute hosted data, does not apply address, network, or token blocklists, and does not quietly rewrite what you asked for.
@@ -103,7 +103,7 @@ await uss.request({
 
 Fork chain 1 by adding a network whose chain ID is `1` and RPC URL is the fork endpoint. The balance shown by United Starship will still be the result of `eth_getBalance` from that endpoint. Add a forked ERC-20 from the Tokens tab; metadata probing and `balanceOf` also use that same endpoint.
 
-The blAIcos integration surface is standard and intentionally frictionless after one approval:
+The dapp integration surface is standard and intentionally frictionless after one approval:
 
 ```js
 await uss.request({

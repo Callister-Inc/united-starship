@@ -337,15 +337,15 @@ function networkMenuView(current: UiState): string {
     <h2>Your networks</h2>
     <div class="net-list">${configured}</div>
     ${catalog ? `<h2>Common networks</h2><div class="net-list">${catalog}</div>` : ''}
-    <h2>Add a custom network or fork</h2>
+    <h2>Add a network</h2>
     <form id="network-form" class="stack card">
-      <input name="name" required placeholder="Name, e.g. blAIcos fork" />
+      <input name="name" required placeholder="Name, e.g. Ethereum" />
       <input name="chainId" required placeholder="Chain ID, e.g. 1 or 0x1 (duplicates allowed)" />
-      <input name="rpcUrl" type="url" required placeholder="https://…/rpc/<fork_id>  or  http://127.0.0.1:8545" />
+      <input name="rpcUrl" type="url" required placeholder="https://rpc.example.com  or  http://127.0.0.1:8545" />
       <input name="symbol" placeholder="Native symbol" value="ETH" />
       <button>Add and switch</button>
     </form>
-    <p class="muted dim">No network allowlist. Any chain ID, any RPC host - your fork RPC is passed through verbatim.</p>`;
+    <p class="muted dim">No network allowlist. Any chain ID, any HTTP(S) RPC host - local, forked or live - passed through verbatim.</p>`;
 }
 
 // --- unlocked wallet -----------------------------------------------------
@@ -385,7 +385,7 @@ function tokensTab(current: UiState): string {
       </div>
       <button>Add token</button>
     </form>
-    <p class="muted dim">Metadata and balances are read from the active RPC, so custom and forked tokens work too.</p>`;
+    <p class="muted dim">Metadata and balances are read from the active RPC, so any token on any chain you configure works.</p>`;
 }
 
 function sitesTab(current: UiState): string {

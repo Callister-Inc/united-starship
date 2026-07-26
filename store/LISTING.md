@@ -9,7 +9,7 @@ United Starship
 
 ## Summary (short description)
 
-Powerful full-control Ethereum wallet: HD multi-account, any network or token, your own RPC passed through verbatim. (115 characters)
+Powerful full-control EVM wallet: HD multi-account, any network or token, your own RPC passed through verbatim. (111 characters)
 
 ## Category
 
@@ -17,7 +17,7 @@ Developer Tools
 
 ## Full description
 
-United Starship is a powerful Ethereum wallet that does exactly what you tell it. Published by Callister Inc.
+United Starship is a powerful EVM wallet that does exactly what you tell it. Published by Callister Inc.
 
 It is a full BIP-39 HD wallet - multiple accounts, import by Secret Recovery Phrase or by private key - with full control over every network, RPC endpoint and token it touches, plus a token-approvals inspector that works on any chain you can reach. Point it at a local node, a fork, or a live chain: it connects to the JSON-RPC endpoint you configure and passes your calls through verbatim, cheat and dev methods included. It never substitutes hosted data and applies no address, network, or token blocklists.
 
@@ -75,7 +75,7 @@ Published by Callister Inc. Open source (MIT): https://github.com/Callister-Inc/
 
 ## Single-purpose statement
 
-United Starship has a single purpose: it is an Ethereum wallet that holds the user's keys and acts on the user's instructions against the EVM networks the user configures.
+United Starship has a single purpose: it is an EVM wallet that holds the user's keys and acts on the user's instructions against the EVM networks the user configures.
 Everything it does serves that purpose: it exposes a standard EIP-1193 / EIP-6963 provider to dapps the user connects, forwards RPC calls (including developer and cheat methods) verbatim to the endpoint the user configures, lets the user add arbitrary networks and tokens, inspects and revokes the token approvals the account has granted on that endpoint, and signs transactions and messages with the keys the user creates or imports.
 It adds no third-party service to that path.
 
