@@ -27,6 +27,8 @@ Project-intrinsic notes that should travel with the code.
 
 - All marks are generated from one source: `scripts/make-logo.mjs` (`npm run brand`) emits `public/icon.svg` + `public/brand/*.svg`. PNGs are rasterized with `rsvg-convert` (or ImageMagick) and committed. Store submission kit lives in `store/` and `docs/` (see `store/BRAND.md`, `store/LISTING.md`, `store/PRIVACY.md`, `docs/privacy.html`).
 
+- **Catalog logos are generated, not hand-edited.** `public/logos/{networks,tokens}/*.svg` are emitted by `scripts/make-catalog-logos.mjs`; editing an SVG directly is silently undone the next time anyone runs the script. To add a catalog entry, add a glyph function + a `NETWORKS`/`TOKENS` key there, run `node scripts/make-catalog-logos.mjs`, and commit the SVG alongside the `src/catalog.ts` entry. The generator is deterministic, so a rerun that touches existing files means a real change - `git status` showing only the new files is the regression check. Each mark is **original geometry** drawn to resemble the project's standard mark (published logos are visual reference only, never copied in); see `ASSETS.md`. Two sizing constraints: the popup renders these at 22px (networks) and 30px (tokens) inside a `border-radius: 50%` clip, so the brand-colour disc must fill the 32x32 canvas and the glyph must survive at ~20px. Verify by rasterizing (`rsvg-convert -w 22`) and looking, not by reasoning.
+
 ## Invariants (do not weaken)
 
 - Test-keys-only posture: the permanent "test keys only - never fund" warning banner shows on every popup/approval/onboarding screen. Never hide or soften it.

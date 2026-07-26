@@ -38,6 +38,11 @@ export const NETWORK_CATALOG: CatalogNetwork[] = [
   { key: 'base', name: 'Base', chainId: '0x2105', symbol: 'ETH', rpcUrl: 'https://base-rpc.publicnode.com', explorer: 'https://basescan.org', logo: 'logos/networks/base.svg' },
   { key: 'bnb', name: 'BNB Smart Chain', chainId: '0x38', symbol: 'BNB', rpcUrl: 'https://bsc-rpc.publicnode.com', explorer: 'https://bscscan.com', logo: 'logos/networks/bnb.svg' },
   { key: 'avalanche', name: 'Avalanche C-Chain', chainId: '0xa86a', symbol: 'AVAX', rpcUrl: 'https://avalanche-c-chain-rpc.publicnode.com', explorer: 'https://snowtrace.io', logo: 'logos/networks/avalanche.svg' },
+  // Monad: chain IDs, RPCs and explorers per the official docs
+  // (https://docs.monad.xyz/developer-essentials/network-information); both were confirmed
+  // live with eth_chainId -> 0x8f (143) and 0x279f (10143).
+  { key: 'monad', name: 'Monad Mainnet', chainId: '0x8f', symbol: 'MON', rpcUrl: 'https://rpc.monad.xyz', explorer: 'https://monadvision.com', logo: 'logos/networks/monad.svg' },
+  { key: 'monad-testnet', name: 'Monad Testnet', chainId: '0x279f', symbol: 'MON', rpcUrl: 'https://testnet-rpc.monad.xyz', explorer: 'https://testnet.monadvision.com', logo: 'logos/networks/monad-testnet.svg', testnet: true },
 ];
 
 // Canonical Ethereum-mainnet ERC-20 addresses. On a mainnet fork these resolve directly;
@@ -51,6 +56,12 @@ export const TOKEN_CATALOG: CatalogToken[] = [
   { key: 'link', chainId: '0x1', address: '0x514910771AF9Ca656af840dff83E8264EcF986CA', symbol: 'LINK', name: 'Chainlink', decimals: 18, logo: 'logos/tokens/link.svg' },
   { key: 'uni', chainId: '0x1', address: '0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984', symbol: 'UNI', name: 'Uniswap', decimals: 18, logo: 'logos/tokens/uni.svg' },
   { key: 'aave', chainId: '0x1', address: '0x7Fc66500c84A76Ad7e9c93437bFc5Ac33E2DDaE9', symbol: 'AAVE', name: 'Aave', decimals: 18, logo: 'logos/tokens/aave.svg' },
+  { key: '1inch', chainId: '0x1', address: '0x111111111117dC0aa78b770fA6A738034120C302', symbol: '1INCH', name: '1inch Network', decimals: 18, logo: 'logos/tokens/1inch.svg' },
+  // stETH rebases: balanceOf() returns a share-derived amount that grows as staking rewards
+  // accrue, so this balance can change with no transfer in the account's history. Nothing
+  // special is needed here - src/token.ts re-reads balanceOf() live on every refresh and
+  // caches nothing, so the figure shown is correct as of that read.
+  { key: 'steth', chainId: '0x1', address: '0xae7ab96520DE3A18E5e111B5EaAb095312D7fE84', symbol: 'stETH', name: 'Lido Staked Ether', decimals: 18, logo: 'logos/tokens/steth.svg' },
 ];
 
 export function catalogTokensForChain(chainId: string): CatalogToken[] {

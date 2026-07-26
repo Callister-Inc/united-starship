@@ -43,6 +43,26 @@ function diamond(cx, cy, d) {
   return `<polygon points="${cx},${f(cy - d)} ${f(cx + d)},${cy} ${cx},${f(cy + d)} ${f(cx - d)},${cy}"/>`;
 }
 
+// A "cushion": a four-cornered shape whose sides bow outwards from the chord but stay
+// flatter than a circle - halfway between a diamond and a disc. `rot` turns the whole
+// shape; `bulge` is the quadratic control radius as a fraction of `r` (1 ≈ the corner
+// radius; lower flattens the sides, higher rounds them towards a circle).
+function cushion(cx, cy, r, rot = 0, bulge = 0.93) {
+  const f = (n) => Number(n.toFixed(2));
+  const at = (deg, radius) => {
+    const a = (Math.PI / 180) * (deg + rot);
+    return [f(cx + radius * Math.cos(a)), f(cy + radius * Math.sin(a))];
+  };
+  const [sx, sy] = at(-90, r);
+  let d = `M${sx} ${sy}`;
+  for (let i = 0; i < 4; i++) {
+    const [qx, qy] = at(-90 + 45 + i * 90, r * bulge);
+    const [px, py] = at(-90 + 90 + i * 90, r);
+    d += `Q${qx} ${qy} ${px} ${py}`;
+  }
+  return `${d}Z`;
+}
+
 // --- shared glyphs -------------------------------------------------------
 
 // Ethereum logomark: the six official facets (native 256x417 coords) scaled and
@@ -114,6 +134,13 @@ function bnbCluster() {
 // notch cut from the base (disc color shows through), via an even-odd hole.
 function avalancheA() {
   return `<path fill="#fff" fill-rule="evenodd" d="M16 6.5 26 25.5 6 25.5Z M12.6 21 15.3 25.5 9.9 25.5Z"/>`;
+}
+
+// Monad: the mark is a near-circular "cushion" with a smaller cushion-shaped counter
+// rotated ~15° inside it. On our brand-colour disc the counter reads as a white tilted
+// lozenge, which is the silhouette people recognise. Shared by mainnet and testnet.
+function monadCushion() {
+  return `<path fill="#fff" d="${cushion(16, 16, 9.5, 15)}"/>`;
 }
 
 // --- token glyphs --------------------------------------------------------
@@ -196,6 +223,41 @@ function aave() {
   );
 }
 
+// 1inch: the unicorn head in profile, facing left - a white angular head wedge with a
+// horn above it and one red mane sweep behind. Kept to three big shapes so the silhouette
+// survives at 22px; the yellow eye is the one small detail that sells it.
+function oneInchUnicorn() {
+  return (
+    // mane: a crescent sweeping over the poll and down behind the neck (drawn first, so
+    // the head sits on top of its inner edge)
+    `<path fill="#D82122" d="M12 5.5A11.2 11.2 0 0 1 24.8 22.9L21.3 21.1A7.4 7.4 0 0 0 14.7 8.7Z"/>` +
+    // horn: a slim spike off the brow, pointing up and left
+    `<polygon fill="#fff" points="13,12.6 6.6,5.4 15,10.4"/>` +
+    // head: a long wedge, mass at the upper right, muzzle tapering to the lower left
+    `<polygon fill="#fff" points="7.2,20.2 11,15.2 14.2,11.6 17.6,10.4 20.4,13.6 20,18.8 16.4,21.8 10.8,23.4"/>` +
+    // the underside of the muzzle, one plane darker so the jaw still reads at 22px
+    `<polygon fill="#94A6C4" points="7.2,20.2 10.8,23.4 16.4,21.8 13.4,19.4"/>` +
+    `<circle cx="15.2" cy="14.6" r="0.95" fill="#F5CB0E"/>` +
+    `<circle cx="9.5" cy="20.1" r="0.65" fill="#1B314F"/>`
+  );
+}
+
+// Lido stETH: the Lido drop - an Ethereum-style pyramid over a round-bottomed body,
+// split by a centre ridge into lighter and darker facets (the same faceting idiom as
+// the Ethereum diamond above).
+function lidoDrop() {
+  return (
+    `<g fill="#fff">` +
+    // upper pyramid, left facet solid / right facet dimmed
+    `<polygon points="16,4 10.6,13.4 16,15.4"/>` +
+    `<polygon fill-opacity=".62" points="16,4 21.4,13.4 16,15.4"/>` +
+    // lower body: a chevron top edge closing into a round bottom
+    `<path d="M16 17.6 9.6 14.6A8.37 8.37 0 0 0 16 28.37Z"/>` +
+    `<path fill-opacity=".62" d="M16 17.6 22.4 14.6A8.37 8.37 0 0 1 16 28.37Z"/>` +
+    `</g>`
+  );
+}
+
 // --- catalog -------------------------------------------------------------
 
 const NETWORKS = {
@@ -207,6 +269,10 @@ const NETWORKS = {
   base: disc('#0052FF') + baseRing(),
   bnb: disc('#F3BA2F') + bnbCluster(),
   avalanche: disc('#E84142') + avalancheA(),
+  monad: disc('#836EF9') + monadCushion(),
+  // Testnet reuses the mainnet glyph on a muted disc, the same way sepolia mutes the
+  // Ethereum blue - so the switcher reads "same chain, test network" at a glance.
+  'monad-testnet': disc('#5B4E9A') + monadCushion(),
 };
 
 const TOKENS = {
@@ -219,6 +285,10 @@ const TOKENS = {
   link: disc('#2A5ADA') + chainlinkHex(),
   uni: disc('#FF007A') + uniU(),
   aave: aave(),
+  // 1inch's own square is near-black (#0E121B), which would vanish against the popup's
+  // dark surface, so the disc uses the mark's body navy instead.
+  '1inch': disc('#1B314F') + oneInchUnicorn(),
+  steth: disc('#00A3FF') + lidoDrop(),
 };
 
 // --- write ---------------------------------------------------------------
