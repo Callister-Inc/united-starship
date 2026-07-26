@@ -222,6 +222,15 @@ describe('decodeApprovalLog', () => {
     expect(decodeApprovalLog(forAllLog(NFT, OWNER, OPERATOR, true, 9), OWNER)).toMatchObject({ kind: 'nft-all', asset: NFT, spender: OPERATOR });
     expect(decodeApprovalLog(permit2ApprovalLog(OWNER, TOKEN_A, SPENDER, 42n, 999, 10), OWNER))
       .toMatchObject({ kind: 'permit2', asset: TOKEN_A, spender: SPENDER });
+    // In the wild a Permit2 allowance is usually granted by signature, which emits Permit
+    // (4 topics + amount/expiration/nonce) rather than Approval.
+    const permitLog = log(
+      PERMIT2_ADDRESS,
+      [TOPIC_PERMIT2_PERMIT, topic(OWNER), topic(TOKEN_B), topic(SPENDER_2)],
+      `${word(7n)}${word(4_000_000_000).slice(2)}${word(1).slice(2)}` as Hex,
+      11,
+    );
+    expect(decodeApprovalLog(permitLog, OWNER)).toMatchObject({ kind: 'permit2', asset: TOKEN_B, spender: SPENDER_2, contract: PERMIT2_ADDRESS });
   });
 
   it('ignores approvals to the zero address, which are revocations, not grants', () => {

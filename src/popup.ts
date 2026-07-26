@@ -399,7 +399,9 @@ function sitesTab(current: UiState): string {
 // --- approvals tab -------------------------------------------------------
 
 const APPROVAL_RANGES: { value: string; label: string }[] = [
-  { value: 'auto', label: 'Auto (since fork point)' },
+  // Named for what it actually does: there is no fork point on a chain that is not a fork,
+  // and then it is a bounded lookback, which can be short of an old approval.
+  { value: 'auto', label: 'Auto (fork point, else last 5,000)' },
   { value: '5000', label: 'Last 5,000 blocks' },
   { value: '50000', label: 'Last 50,000 blocks' },
   { value: '500000', label: 'Last 500,000 blocks' },
