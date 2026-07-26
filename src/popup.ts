@@ -1,7 +1,7 @@
 import type { AccountMeta, NetworkConfig, SitePermission, TokenConfig } from './shared';
 import { shortAddress } from './shared';
 import { NETWORK_CATALOG, TOKEN_CATALOG, catalogTokensForChain, type CatalogNetwork } from './catalog';
-import { formatAllowance, kindLabel, revokeCall, type ApprovalRow, type ApprovalScanRecord, type ApprovalTxState } from './approvals';
+import { formatAllowance, formatExpiry, kindLabel, revokeCall, type ApprovalRow, type ApprovalScanRecord, type ApprovalTxState } from './approvals';
 
 type Hex = `0x${string}`;
 
@@ -51,6 +51,7 @@ let approvalsLoading = false;
 let approvalSelection = new Set<string>();
 let approvalRange = 'auto';
 let approvalConfirm: { ids: string[]; kind: 'revoke' } | null = null;
+let approvalEdit: string | null = null; // row id whose inline "set an exact allowance" form is open
 let approvalPoll: ReturnType<typeof setTimeout> | null = null;
 
 // create-wallet flow (the seed is held only in this popup's memory until the final commit)
@@ -445,7 +446,7 @@ function approvalRowHtml(row: ApprovalRow, current: UiState, tx?: ApprovalTxStat
   const value = formatAllowance(row);
   const risky = !row.revoked && (row.unlimited || row.exceedsSupply);
   const title = row.symbol || row.name || shortAddress(row.asset);
-  const expires = row.expiration ? new Date(row.expiration * 1000).toISOString().slice(0, 16).replace('T', ' ') : '';
+  const expires = row.kind === 'permit2' ? formatExpiry(row.expiration) : '';
   return `
     <div class="apr-row ${risky ? 'risky' : ''} ${row.revoked ? 'gone' : ''}">
       <label class="apr-pick" title="Select for batch revoke">
@@ -459,7 +460,7 @@ function approvalRowHtml(row: ApprovalRow, current: UiState, tx?: ApprovalTxStat
             <span class="address">${escapeHtml(shortAddress(row.asset))}${row.name && row.symbol ? ` · ${escapeHtml(row.name)}` : ''}</span>
           </span>
           <span class="apr-value ${row.unlimited && !row.revoked ? 'unlimited' : ''}">
-            ${row.revoked ? '0' : escapeHtml(value)}${fungible && row.symbol && !row.unlimited && !row.revoked ? ` <span class="dim">${escapeHtml(row.symbol)}</span>` : ''}
+            ${row.revoked ? (fungible ? '0' : 'None') : escapeHtml(value)}${fungible && row.symbol && !row.unlimited && !row.revoked ? ` <span class="dim">${escapeHtml(row.symbol)}</span>` : ''}
           </span>
         </div>
         <div class="apr-spender">
@@ -468,16 +469,26 @@ function approvalRowHtml(row: ApprovalRow, current: UiState, tx?: ApprovalTxStat
           ${row.spenderLabel ? `<span class="tag known">${escapeHtml(row.spenderLabel)}</span>` : ''}
           ${row.spenderIsContract === false ? '<span class="tag warn">no code</span>' : ''}
           ${row.exceedsSupply && !row.revoked ? '<span class="tag warn">≥ supply</span>' : ''}
-          ${expires ? `<span class="tag">expires ${escapeHtml(expires)}</span>` : ''}
+          ${expires ? `<span class="tag">${expires === 'no expiry' ? 'no expiry' : `expires ${escapeHtml(expires)}`}</span>` : ''}
         </div>
         <div class="apr-actions">
           ${row.revoked
             ? '<span class="apr-state ok">✓ No longer approved</span>'
             : `<button class="small danger" data-approval-revoke="${escapeHtml(row.id)}" ${inFlight ? 'disabled' : ''}>Revoke</button>
                ${fungible ? `<button class="small secondary" data-approval-edit="${escapeHtml(row.id)}" ${inFlight ? 'disabled' : ''}>Edit</button>` : ''}
-               <button class="small secondary" data-approval-refresh="${escapeHtml(row.id)}" ${inFlight ? 'disabled' : ''}>Re-read</button>`}
+               <button class="icon-btn" data-approval-refresh="${escapeHtml(row.id)}" title="Re-read this allowance from chain" aria-label="Re-read from chain" ${inFlight ? 'disabled' : ''}>↻</button>`}
           ${approvalTxHtml(tx)}
         </div>
+        ${approvalEdit === row.id ? `
+          <form class="apr-edit" id="approval-edit-form">
+            <label>Set the allowance to <span class="dim">whole ${escapeHtml(row.symbol ?? 'tokens')}${row.decimals === undefined ? ' (raw units - decimals unknown)' : ''}</span>
+              <input name="amount" inputmode="decimal" autocomplete="off" required value="${escapeHtml(row.unlimited ? '' : row.formatted ?? '')}" placeholder="e.g. 100" />
+            </label>
+            <div class="row">
+              <button type="button" class="small secondary" id="approval-edit-cancel">Cancel</button>
+              <button type="submit" class="small">Sign and set</button>
+            </div>
+          </form>` : ''}
         <p class="muted dim apr-meta">Granted at block ${num(row.lastBlock)} · ${escapeHtml(current.activeNetwork.name)}</p>
       </div>
     </div>`;
@@ -493,7 +504,10 @@ function approvalConfirmHtml(record: ApprovalScanRecord, current: UiState): stri
       <ul class="apr-calls">
         ${rows.map((row) => {
           const call = revokeCall(row);
-          return `<li><span class="address">${escapeHtml(call.summary.replace(row.spender, shortAddress(row.spender)))}</span><span class="address dim">to ${escapeHtml(shortAddress(call.to))} · ${escapeHtml(call.data.slice(0, 10))}…</span></li>`;
+          // Show the real call, with the long addresses abbreviated so it stays readable at
+          // popup width; the calldata prefix is the exact selector that will be sent.
+          const summary = call.summary.replaceAll(row.spender, shortAddress(row.spender)).replaceAll(row.asset, shortAddress(row.asset));
+          return `<li><span class="address">${escapeHtml(summary)}</span><span class="address dim">to ${escapeHtml(shortAddress(call.to))} · ${escapeHtml(call.data.slice(0, 10))}…</span></li>`;
         }).join('')}
       </ul>
       <p class="muted dim">Signed by ${escapeHtml(current.keyring.active?.name ?? 'the active account')} and sent to ${escapeHtml(current.activeNetwork.rpcUrl)}. One transaction per approval, in order - there is no batching contract.</p>
@@ -523,7 +537,7 @@ function approvalsTab(current: UiState): string {
         : `<button class="small" id="approval-scan">${record ? 'Rescan' : 'Scan approvals'}</button>`}
     </div>`;
 
-  if (!info) return `<h2>Token approvals</h2><p class="muted">${approvalsLoading ? 'Loading…' : 'Unavailable.'}</p>`;
+  if (!info) return `<h2>Token approvals</h2><p class="muted">${approvalsLoading ? 'Reading approvals…' : 'Approvals are unavailable - see the message above.'}</p>`;
 
   const summary = record ? `
     <div class="apr-summary">
@@ -593,20 +607,31 @@ function walletView(current: UiState): string {
 
 // --- render + bind -------------------------------------------------------
 
+function viewBody(current: UiState): string {
+  if (view === 'create' && create) return createView(create);
+  if (view === 'import') return importView(current);
+  if ((view === 'reveal-seed' || view === 'reveal-key') && reveal) return revealView(current);
+  if (!current.keyring.exists) return welcomeView();
+  if (!current.keyring.unlocked) return lockedView(current);
+  if (menu === 'account') return accountMenuView(current);
+  if (menu === 'network') return networkMenuView(current);
+  return walletView(current);
+}
+
 function render() {
   identSeq = 0;
   if (!state) return;
   let body: string;
-  if (view === 'create' && create) body = createView(create);
-  else if (view === 'import') body = importView(state);
-  else if ((view === 'reveal-seed' || view === 'reveal-key') && reveal) body = revealView(state);
-  else if (!state.keyring.exists) body = welcomeView();
-  else if (!state.keyring.unlocked) body = lockedView(state);
-  else if (menu === 'account') body = accountMenuView(state);
-  else if (menu === 'network') body = networkMenuView(state);
-  else body = walletView(state);
+  try {
+    body = viewBody(state);
+  } catch (error) {
+    // A view that throws must not leave the previous screen frozen in place with dead
+    // buttons; show it and let the user get back to the wallet.
+    body = `<div class="error">This screen could not be drawn: ${escapeHtml(error instanceof Error ? error.message : error)}</div><button id="render-recover">Back to wallet</button>`;
+  }
   app.innerHTML = `<div class="app-enter">${body}</div>`;
   bind();
+  onClick('#render-recover', () => { view = 'main'; menu = 'none'; tab = 'tokens'; approvalConfirm = null; approvalEdit = null; feedback = ''; void refresh(); });
 }
 
 function onSubmit(selector: string, handler: (values: Record<string, string>, form: HTMLFormElement) => Promise<void> | void) {
@@ -832,18 +857,22 @@ function bindApprovals() {
     if (box.checked) approvalSelection.add(id); else approvalSelection.delete(id);
     render();
   }));
-  onData('[data-approval-revoke]', (id) => { approvalConfirm = { ids: [id], kind: 'revoke' }; render(); return false; });
+  onData('[data-approval-revoke]', (id) => { approvalConfirm = { ids: [id], kind: 'revoke' }; approvalEdit = null; render(); return false; });
   onData('[data-approval-refresh]', async (id) => { await call('APPROVALS_REFRESH', { id }); await loadApprovals(); return false; });
-  onData('[data-approval-edit]', async (id) => {
+  // Editing an allowance uses an inline form rather than a dialog: window.prompt in an
+  // action popup can take focus away and tear the popup down mid-flow, and a form is the
+  // popup's own data-entry idiom.
+  onData('[data-approval-edit]', (id) => { approvalEdit = id; approvalConfirm = null; render(); return false; });
+  onClick('#approval-edit-cancel', () => { approvalEdit = null; render(); });
+  onSubmit('#approval-edit-form', async (values) => {
+    const id = approvalEdit;
     const row = approvals?.record?.rows.find((entry) => entry.id === id);
-    if (!row) return false;
-    const unit = row.symbol ?? shortAddress(row.asset);
-    const answer = prompt(`New allowance for ${unit}, in whole tokens (0 revokes it):`, row.unlimited ? '' : row.formatted ?? '');
-    if (answer === null) return false;
-    await call('APPROVALS_EDIT', { id, amount: answer.trim() });
-    setFeedback(`Setting the ${unit} allowance to ${answer.trim()}.`);
+    if (!id || !row) return;
+    const amount = (values.amount ?? '').trim();
+    approvalEdit = null;
+    await call('APPROVALS_EDIT', { id, amount });
+    setFeedback(`Setting the ${row.symbol ?? shortAddress(row.asset)} allowance to ${amount}.`);
     await loadApprovals();
-    return false;
   });
 }
 
@@ -853,6 +882,9 @@ function bindWallet() {
     tab = button.dataset.tab as typeof tab;
     feedback = '';
     stopApprovalPoll();
+    // Mark loading before the first frame so the tab never flashes an "unavailable" state
+    // while the initial APPROVALS_STATE round-trip is still in flight.
+    if (tab === 'approvals' && !approvals) approvalsLoading = true;
     render();
     if (tab === 'approvals') void loadApprovals();
   }));

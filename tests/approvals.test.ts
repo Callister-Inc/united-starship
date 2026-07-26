@@ -9,6 +9,7 @@ import {
   TOPIC_PERMIT2_PERMIT,
   decodeApprovalLog,
   formatAllowance,
+  formatExpiry,
   isRangeLimitError,
   isUnlimitedAmount,
   refreshRow,
@@ -223,6 +224,14 @@ describe('decodeApprovalLog', () => {
       .toMatchObject({ kind: 'permit2', asset: TOKEN_A, spender: SPENDER });
   });
 
+  it('ignores approvals to the zero address, which are revocations, not grants', () => {
+    // Clearing an ERC-721 item approval is approve(address(0), tokenId) and emits an
+    // Approval log; counting it would make every revoke reappear as a live row.
+    expect(decodeApprovalLog(nftItemApprovalLog(NFT, OWNER, ZERO, 7n, 11), OWNER)).toBeNull();
+    expect(decodeApprovalLog(erc20ApprovalLog(TOKEN_A, OWNER, ZERO, 5n, 12), OWNER)).toBeNull();
+    expect(decodeApprovalLog(forAllLog(NFT, OWNER, ZERO, true, 13), OWNER)).toBeNull();
+  });
+
   it('ignores logs for another owner and Permit2 signatures from other contracts', () => {
     expect(decodeApprovalLog(erc20ApprovalLog(TOKEN_A, OTHER, SPENDER, 1n, 3), OWNER)).toBeNull();
     const impostor = log(TOKEN_A, [TOPIC_PERMIT2_APPROVAL, topic(OWNER), topic(TOKEN_B), topic(SPENDER)], word(1n), 4);
@@ -262,6 +271,15 @@ describe('sorting', () => {
     expect(sortApprovalRows([small, item, oversupply, nftAll, big, unlimited]).map((entry) => entry.id))
       .toEqual(['u', 'n', 'o', 'b', 's', 'i']);
     expect(riskRank(nftAll)).toBe(1);
+  });
+
+  it('formats Permit2 expirations without ever throwing on out-of-range values', () => {
+    // uint48 max is Permit2's idiomatic "never expires"; feeding it to Date throws
+    // "Invalid time value", which took the whole approvals view down before this guard.
+    expect(formatExpiry(2 ** 48 - 1)).toBe('no expiry');
+    expect(formatExpiry(0)).toBe('no expiry');
+    expect(formatExpiry(undefined)).toBe('no expiry');
+    expect(formatExpiry(1_767_225_600)).toBe('2026-01-01 00:00');
   });
 
   it('renders UNLIMITED and NFT scope instead of a number', () => {
@@ -431,6 +449,13 @@ describe('scanApprovals', () => {
     expect(result.rows.at(-1)!.kind).toBe('nft-token');
     expect(progress).toContain('logs');
     expect(progress).toContain('confirm');
+  });
+
+  it('drops a single-item approval that the chain reports as cleared', async () => {
+    const chain = busyChain();
+    chain.assets[NFT.toLowerCase()]!.itemApprovals = { '7': ZERO }; // revoked on chain
+    const result = await scanApprovals({ rpc: fakeRpc(chain), owner: OWNER, fromBlock: 0, toBlock: 200, now: 2_000_000_000 });
+    expect(result.rows.some((row) => row.kind === 'nft-token')).toBe(false);
   });
 
   it('drops a single-item approval once the account no longer holds the item', async () => {

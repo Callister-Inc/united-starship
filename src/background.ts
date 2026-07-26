@@ -361,9 +361,14 @@ async function saveApprovalRecord(record: ApprovalScanRecord): Promise<ApprovalS
   return record;
 }
 
-async function patchApprovalRecord(key: string, patch: (record: ApprovalScanRecord) => ApprovalScanRecord): Promise<ApprovalScanRecord | null> {
+/**
+ * Read-modify-write, always against the stored record. Scan progress and revoke/edit
+ * transactions touch the same record concurrently, so nothing may write a copy it captured
+ * earlier: that would silently drop the other's fields (e.g. wipe in-flight `txs`).
+ */
+async function patchApprovalRecord(key: string, patch: (record: ApprovalScanRecord) => ApprovalScanRecord, fallback?: ApprovalScanRecord): Promise<ApprovalScanRecord | null> {
   const records = await readApprovalRecords();
-  const record = records[key];
+  const record = records[key] ?? fallback;
   if (!record) return null;
   return saveApprovalRecord({ ...patch(record), updatedAt: Date.now() });
 }
@@ -453,8 +458,9 @@ async function runApprovalScan(
   address: Hex,
   chunkSize: number,
 ): Promise<void> {
-  let record = initial;
+  const key = initial.key;
   let lastWrite = 0;
+  let finish: (record: ApprovalScanRecord) => ApprovalScanRecord;
   try {
     const result = await scanApprovals({
       rpc: networkRpc(state.activeNetwork),
@@ -465,8 +471,10 @@ async function runApprovalScan(
       hints: approvalHints(state),
       shouldCancel: () => scan.cancelled,
       onProgress: async (progress) => {
-        record = {
-          ...record,
+        if (Date.now() - lastWrite < APPROVALS_WRITE_INTERVAL_MS) return;
+        lastWrite = Date.now();
+        await patchApprovalRecord(key, (current) => ({
+          ...current,
           phase: progress.phase,
           cursor: progress.cursor,
           scannedBlocks: progress.scannedBlocks,
@@ -474,35 +482,28 @@ async function runApprovalScan(
           chunkSize: progress.chunkSize,
           candidates: progress.candidates,
           confirmed: progress.confirmed,
-          updatedAt: Date.now(),
-        };
-        if (Date.now() - lastWrite < APPROVALS_WRITE_INTERVAL_MS) return;
-        lastWrite = Date.now();
-        await saveApprovalRecord(record);
+        }), initial);
       },
     });
     const cancelled = scan.cancelled || result.cancelled;
-    record = {
-      ...record,
+    finish = (current) => ({
+      ...current,
       status: cancelled ? 'cancelled' : 'done',
-      rows: cancelled ? record.rows : result.rows,
+      rows: cancelled ? current.rows : result.rows,
       candidates: result.candidates,
       cursor: result.scannedTo + 1,
-      updatedAt: Date.now(),
+      // The last throttled progress write can lag the sweep; a finished scan must not read
+      // as partially scanned.
+      scannedBlocks: cancelled ? current.scannedBlocks : current.totalBlocks,
       finishedAt: Date.now(),
-    };
+    });
   } catch (error) {
-    record = {
-      ...record,
-      status: 'error',
-      error: error instanceof Error ? error.message : String(error),
-      updatedAt: Date.now(),
-      finishedAt: Date.now(),
-    };
+    const message = error instanceof Error ? error.message : String(error);
+    finish = (current) => ({ ...current, status: 'error', error: message, finishedAt: Date.now() });
   } finally {
     if (activeScan === scan) activeScan = null;
   }
-  await saveApprovalRecord(record);
+  await patchApprovalRecord(key, finish, initial);
 }
 
 async function cancelApprovalScan(): Promise<ApprovalScanRecord | null> {

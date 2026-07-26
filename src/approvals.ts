@@ -193,6 +193,7 @@ export function resolveScanRange(input: { latest: number; forkBlock?: number; fr
   return { from: clamp(to - DEFAULT_LOOKBACK), to };
 }
 
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000' as Hex;
 const hexBlock = (value: number): Hex => `0x${Math.max(0, Math.trunc(value)).toString(16)}`;
 const topicAddress = (topic: Hex): Hex => getAddress(`0x${topic.slice(-40)}`);
 const sameAddress = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -275,6 +276,19 @@ export function kindLabel(row: ApprovalRow): string {
   }
 }
 
+// The largest instant a JS Date can hold. Permit2 expirations are uint48 seconds, and the
+// idiomatic "never expires" value is uint48 max - about 8.9 million years out, which is far
+// past that limit, so Date would throw "Invalid time value" on it.
+const MAX_DATE_MS = 8.64e15;
+
+/** Human expiry for a Permit2 allowance. `0` and unreachable far-future values read as no expiry. */
+export function formatExpiry(seconds: number | undefined): string {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) return 'no expiry';
+  const ms = seconds * 1000;
+  if (ms > MAX_DATE_MS) return 'no expiry';
+  return new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+}
+
 /** Display string for the live allowance; `UNLIMITED` is called out explicitly. */
 export function formatAllowance(row: ApprovalRow): string {
   if (row.kind === 'nft-all') return 'All items';
@@ -305,15 +319,23 @@ export function decodeApprovalLog(log: RawLog, owner: Hex): Candidate | null {
   const logIndex = Number(BigInt(log.logIndex ?? '0x0'));
   const base = { contract, block, logIndex, txHash: log.transactionHash };
 
+  // The zero address is the *absence* of a spender: clearing an ERC-721 item approval is
+  // `approve(address(0), tokenId)`, which emits an Approval log like any other. Treating
+  // that as an approval would resurrect every revocation as a live row.
+  const spender = topicAddress(topic2);
+  if (topic0 === TOPIC_APPROVAL || topic0 === TOPIC_APPROVAL_FOR_ALL) {
+    if (sameAddress(spender, ZERO_ADDRESS)) return null;
+  }
+
   if (topic0 === TOPIC_APPROVAL) {
     // 4 topics => ERC-721 single-token approval; 3 topics => ERC-20 allowance.
     if (topic3 !== undefined) {
-      return { ...base, kind: 'nft-token', asset: contract, spender: topicAddress(topic2), tokenId: BigInt(topic3) };
+      return { ...base, kind: 'nft-token', asset: contract, spender, tokenId: BigInt(topic3) };
     }
-    return { ...base, kind: 'erc20', asset: contract, spender: topicAddress(topic2) };
+    return { ...base, kind: 'erc20', asset: contract, spender };
   }
   if (topic0 === TOPIC_APPROVAL_FOR_ALL) {
-    return { ...base, kind: 'nft-all', asset: contract, spender: topicAddress(topic2) };
+    return { ...base, kind: 'nft-all', asset: contract, spender };
   }
   if (topic0 === TOPIC_PERMIT2_APPROVAL || topic0 === TOPIC_PERMIT2_PERMIT) {
     // Permit2 only: another contract emitting the same signature is not a Permit2 allowance.
@@ -596,7 +618,7 @@ async function confirmCandidate(rpc: RpcFn, owner: Hex, candidate: Candidate, no
         readAddress(rpc, candidate.asset, encodeFunctionData({ abi: tokenAbi, functionName: 'getApproved', args: [tokenId] })),
         readAddress(rpc, candidate.asset, encodeFunctionData({ abi: tokenAbi, functionName: 'ownerOf', args: [tokenId] })),
       ]);
-      if (!approved || !sameAddress(approved, candidate.spender)) return null;
+      if (!approved || sameAddress(approved, ZERO_ADDRESS) || !sameAddress(approved, candidate.spender)) return null;
       // An item the account no longer owns carries no live risk.
       if (holder && !sameAddress(holder, owner)) return null;
       return { candidate };
