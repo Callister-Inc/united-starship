@@ -73,7 +73,7 @@ async function ensureOffscreen(): Promise<void> {
     await chrome.offscreen.createDocument({
       url: 'offscreen.html',
       reasons: [chrome.offscreen.Reason.WORKERS],
-      justification: 'Keep decrypted test keys in ephemeral extension memory, outside the service worker.',
+      justification: 'Keep decrypted keys in ephemeral extension memory, outside the service worker.',
     });
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes('single offscreen')) throw error;
@@ -169,9 +169,16 @@ async function savePermission(origin: string, account: Hex, tabId?: number): Pro
   await chrome.storage.local.set({ [STORAGE_KEYS.permissions]: next });
 }
 
-async function requestApproval(input: Omit<PendingApproval, 'id' | 'createdAt'>): Promise<void> {
+async function requestApproval(input: Omit<PendingApproval, 'id' | 'createdAt' | 'network'>): Promise<void> {
   const id = crypto.randomUUID();
-  const pending: PendingApproval = { ...input, id, createdAt: Date.now() };
+  const { activeNetwork } = await getState();
+  const pending: PendingApproval = {
+    ...input,
+    id,
+    createdAt: Date.now(),
+    // Stamp the chain the request will actually hit, so the approval screen can show it.
+    network: { name: activeNetwork.name, chainId: activeNetwork.chainId, rpcUrl: activeNetwork.rpcUrl },
+  };
   const current = await chrome.storage.local.get(STORAGE_KEYS.pending) as { pendingApprovals?: PendingApproval[] };
   const pendingApprovals = [...(current.pendingApprovals ?? []).filter((item) => Date.now() - item.createdAt < 10 * 60_000), pending];
   await chrome.storage.local.set({ [STORAGE_KEYS.pending]: pendingApprovals });
@@ -211,7 +218,7 @@ function requirePermission(origin: string, permissions: SitePermission[], addres
   // from-address is still checked against the active account in prepareTransaction.
   const permission = permissions.find((entry) => entry.origin === origin);
   if (!address || !permission) {
-    throw new ProviderRpcError(4100, 'This site is not connected to UnSafe Wallet');
+    throw new ProviderRpcError(4100, 'This site is not connected to United Starship');
   }
   return permission;
 }
@@ -643,7 +650,7 @@ async function handleProvider(method: string, params: unknown[], origin: string,
       return connected && status.address ? [status.address] : [];
     }
     case 'requestAccounts': {
-      if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Unlock UnSafe Wallet before connecting');
+      if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Unlock United Starship before connecting');
       await requestApproval({ kind: 'connect', origin, title: `Connect ${origin}`, payload: { account: status.address } });
       await savePermission(origin, status.address, tabId);
       await broadcast('accountsChanged', [status.address]);
@@ -768,7 +775,7 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
     case 'WALLET_IMPORT_KEY': {
       const status = await keyringStatus();
       // With an unlocked wallet, add a standalone account; with no wallet yet, this is the
-      // key-only path (the kept Anvil/Foundry test-key import) that seals a fresh vault.
+      // key-only path (import by private key alone) that seals a fresh vault.
       const result = status.exists
         ? await keyring<KeyringResult>('ACCOUNT_IMPORT_KEY', { privateKey: params.privateKey })
         : await keyring<KeyringResult>('VAULT_CREATE_FROM_KEY', { privateKey: params.privateKey, passphrase: params.passphrase });

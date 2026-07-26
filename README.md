@@ -1,41 +1,41 @@
-# UnSafe Wallet
+# United Starship
 
-> **UnSafe is for test keys only. Never fund an account imported into this wallet.**
+**United Starship is a powerful Ethereum wallet that does exactly what you tell it.**
+A full BIP-39 HD wallet - multiple accounts, import by Secret Recovery Phrase or by private key - with full control over every network, RPC endpoint and token it touches, and a token-approvals inspector that works on any chain you can reach. It is a from-scratch Manifest V3 Chrome extension, published by Callister Inc.
 
-UnSafe Wallet is blAIcos's guardrail-free Ethereum developer wallet. It is a from-scratch Manifest V3 Chrome extension for local chains and mainnet forks: it trusts the configured JSON-RPC endpoint, signs with keys you create or import (a BIP-39 HD wallet, or standalone test keys), and does not substitute hosted data or apply mainnet address/network blocklists.
+Point it at a local node, a fork, or a live chain: it connects to the RPC you configure and passes your calls through **verbatim**, cheat methods included. It does not substitute hosted data, does not apply address, network, or token blocklists, and does not quietly rewrite what you asked for.
 
-This is an MVP, not a consumer wallet or a MetaMask replacement.
+> **Verify the RPC URL and chain ID before you connect or sign.**
+> That is the responsibility that comes with this much control: no network, phishing, or allowance checks stand between you and the chain, so the endpoint and the chain you are signing against are yours to confirm. A permanent caution bar says so on every screen - popup, approval, and onboarding - and every approval screen shows the chain ID and RPC URL the request will be sent to. The wallet never claims to vet any of it for you.
 
-## Why UnSafe Wallet (and why it's distinct from MetaMask)
+## Power and control (and why that is different from MetaMask)
 
-MetaMask is a consumer wallet.
-Its job is to protect ordinary users holding real funds, so it is built around consumer-safety rails: it warns on or restricts unusual custom networks, it does not exist to pass arbitrary `anvil_*` or `tenderly_*` cheat RPCs straight through to your node, it layers on phishing, allowance, and scam guardrails, and it is not designed for rapidly adding and discarding throwaway networks and tokens against a fork.
-Those rails are exactly right for a consumer wallet, and exactly the friction a protocol developer hits when testing against a local or forked chain (blAIcos forks, Anvil, Foundry, Tenderly).
+MetaMask is a consumer wallet, and it is good at that job.
+It decides things on your behalf: it warns on or restricts unusual custom networks, it does not exist to pass arbitrary `anvil_*` or `tenderly_*` cheat RPCs straight through to your node, it layers on phishing, allowance, and scam heuristics, and it is not built for adding and discarding networks and tokens at speed.
+Those decisions are the right default for most people. They are also a wall between you and the chain when you know exactly what you want to do.
 
-UnSafe Wallet is a full-featured wallet in its own right: a BIP-39 HD wallet with multiple accounts, import by Secret Recovery Phrase or by private key, a network switcher over a bundled catalog of common EVM networks, and a bundled token catalog.
-What sets it apart from MetaMask is not a shorter feature list but the deliberate removal of consumer-safety rails, for testing only:
+United Starship is a full-featured wallet in its own right: a BIP-39 HD wallet with multiple accounts, import by Secret Recovery Phrase or by private key, a network switcher over a bundled catalog of common EVM networks, and a bundled token catalog.
+What sets it apart is not a shorter feature list - it is that it gets out of your way:
 
-- **Verbatim configured-RPC passthrough**, cheat methods included (`anvil_*`, `hardhat_*`, `tenderly_*`, `evm_*`).
+- **Verbatim configured-RPC passthrough**, cheat and dev methods included (`anvil_*`, `hardhat_*`, `tenderly_*`, `evm_*`). Unknown methods are forwarded, not rejected.
 - **Add any network and any token** - any chain ID (duplicates allowed, no reserved mainnet), any HTTP(S) RPC host, any ERC-20 address. No allowlist, no blocklist.
-- **Sign against any chain** you select, with balances read straight from your RPC (no hosted balance/price API, even on chain 1).
-- **Token approvals inspection and revocation that works on a local chain or a fork**, because discovery is a chunked `eth_getLogs` sweep of your own RPC rather than a hosted indexer (see below).
+- **Sign against any chain** you select - local, forked, or live - with balances read straight from your RPC (no hosted balance/price API, even on chain 1).
+- **Token approvals inspection and revocation on any chain you can reach**, including ones no public indexer has ever seen, because discovery is a chunked `eth_getLogs` sweep of your own RPC rather than a hosted indexer (see below).
 
-The trade-off is stated plainly and permanently: a prominent hazard-amber banner reading **"UnSafe - test keys only. Never fund this wallet."** is shown on every popup and approval screen, because removing the guardrails is only safe when the key is worthless.
+The trade-off is stated plainly and permanently rather than hidden: a slim caution bar reading **"Verify the RPC URL and chain ID before you connect or sign. No network or phishing checks stand in the way."** sits on every popup, approval, and onboarding screen, and every approval screen names the chain ID and RPC URL the request is going to. What the wallet will not do is pretend to have checks it does not have.
 
-Be explicit about the danger - the name says it. Because it removes those protections, UnSafe Wallet **must never hold real keys or real funds**.
-It is not a consumer wallet.
-By default it only claims `window.ethereum` when no other provider is present, so it **coexists with MetaMask through EIP-6963** (`io.blaicos.unsafe`, `isMetaMask: false`) rather than replacing it. The provider is always reachable as `window.unsafeEthereum`.
+By default it only claims `window.ethereum` when no other provider is present, so it **coexists with MetaMask through EIP-6963** (`inc.callister.unitedstarship`, `isMetaMask: false`) rather than replacing it. The provider is always reachable as `window.ussEthereum`.
 
 ## What this cut proves
 
 - EIP-1193 `request`, event listeners, standard error codes, and opt-in legacy `window.ethereum` injection.
-- EIP-6963 discovery as `io.blaicos.unsafe` / “UnSafe Wallet” with `isMetaMask: false` and `isUnsafeWallet: true`.
-- Coexistence with other wallets: `window.ethereum` is only set when absent. The provider is always available as `window.unsafeEthereum`; setting `localStorage['unsafe-wallet:legacy-provider']='true'` opts into taking the legacy slot on the next page load.
+- EIP-6963 discovery as `inc.callister.unitedstarship` / “United Starship” with `isMetaMask: false` and `isUnitedStarship: true`.
+- Coexistence with other wallets: `window.ethereum` is only set when absent. The provider is always available as `window.ussEthereum`; setting `localStorage['uss:legacy-provider']='true'` opts into taking the legacy slot on the next page load.
 - `eth_getBalance` and ERC-20 `balanceOf` always go to the active configured RPC, including when `chainId` is `0x1`.
 - Any HTTP(S) RPC, chain ID, duplicate chain ID, and ERC-20 address can be added. There is no known-token or known-network list.
 - Unknown RPC methods are passed through verbatim, including `anvil_*`, `hardhat_*`, `tenderly_*`, and `evm_*` methods.
 - BIP-39 HD wallet: create a new wallet with a 12- or 24-word Secret Recovery Phrase (shown once for backup behind an explicit "I've saved it" step, then a confirm step), derive account 0 at `m/44'/60'/0'/0/0`, and add more accounts at the next indices; the active account can be switched and connected dapps follow it.
-- Import an existing HD wallet by Secret Recovery Phrase (BIP-39 checksum validated before anything is saved) or a standalone account by private key alongside the HD accounts, including Anvil/Foundry deterministic test keys.
+- Import an existing HD wallet by Secret Recovery Phrase (BIP-39 checksum validated before anything is saved) or a standalone account by private key alongside the HD accounts, including the deterministic keys Anvil and Foundry print.
 - Reveal the Secret Recovery Phrase and show any account's private key behind the passphrase; lock and unlock with the passphrase.
 - All mnemonic generation, derivation, and signing use the audited viem library (which wraps `@scure/bip39` and `@scure/bip32`); the seed plus any imported private keys live in one AES-256-GCM vault (PBKDF2-SHA-256, 310,000 iterations), and the decrypted secrets exist only in offscreen-document memory, never in the service worker.
 - EIP-1559 and legacy transaction signing with overridable fields, RPC-fetched nonce/gas/fees, `personal_sign`, and `eth_signTypedData_v4`.
@@ -74,39 +74,39 @@ The default network is Anvil at `http://127.0.0.1:8545`, chain ID `31337`.
 
 ## End-to-end Anvil smoke test
 
-Start Anvil. In the extension, either create a new wallet (which generates a BIP-39 Secret Recovery Phrase), restore an existing HD wallet by Secret Recovery Phrase, or import one of the deterministic private keys printed by Anvil. These are public test keys; never reuse one elsewhere.
+Start Anvil. In the extension, either create a new wallet (which generates a BIP-39 Secret Recovery Phrase), restore an existing HD wallet by Secret Recovery Phrase, or import one of the deterministic private keys printed by Anvil. Those Anvil keys are public and deterministic - anyone can derive them, so keep them to the chain you are testing on.
 
 ```sh
 anvil
 ```
 
-Set a local passphrase to encrypt the vault, then confirm the active account's native balance. On any local test page, collect the EIP-6963 provider and request access:
+Set a passphrase to encrypt the vault, then confirm the active account's native balance. On any local test page, collect the EIP-6963 provider and request access:
 
 ```js
-let unsafe;
+let uss;
 window.addEventListener('eip6963:announceProvider', ({ detail }) => {
-  if (detail.info.rdns === 'io.blaicos.unsafe') unsafe = detail.provider;
+  if (detail.info.rdns === 'inc.callister.unitedstarship') uss = detail.provider;
 });
 window.dispatchEvent(new Event('eip6963:requestProvider'));
 
-await unsafe.request({ method: 'eth_requestAccounts' });
-await unsafe.request({ method: 'eth_getBalance', params: [(await unsafe.request({ method: 'eth_accounts' }))[0], 'latest'] });
-await unsafe.request({
+await uss.request({ method: 'eth_requestAccounts' });
+await uss.request({ method: 'eth_getBalance', params: [(await uss.request({ method: 'eth_accounts' }))[0], 'latest'] });
+await uss.request({
   method: 'eth_sendTransaction',
   params: [{
-    from: (await unsafe.request({ method: 'eth_accounts' }))[0],
+    from: (await uss.request({ method: 'eth_accounts' }))[0],
     to: '0x000000000000000000000000000000000000dEaD',
     value: '0x1',
   }],
 });
 ```
 
-Fork chain 1 by adding a network whose chain ID is `1` and RPC URL is the fork endpoint. The balance shown by UnSafe will still be the result of `eth_getBalance` from that endpoint. Add a forked ERC-20 from the Tokens tab; metadata probing and `balanceOf` also use that same endpoint.
+Fork chain 1 by adding a network whose chain ID is `1` and RPC URL is the fork endpoint. The balance shown by United Starship will still be the result of `eth_getBalance` from that endpoint. Add a forked ERC-20 from the Tokens tab; metadata probing and `balanceOf` also use that same endpoint.
 
 The blAIcos integration surface is standard and intentionally frictionless after one approval:
 
 ```js
-await unsafe.request({
+await uss.request({
   method: 'wallet_addEthereumChain',
   params: [{
     chainId: '0x1',
@@ -115,8 +115,8 @@ await unsafe.request({
     nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
   }],
 });
-await unsafe.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x1' }] });
-await unsafe.request({
+await uss.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x1' }] });
+await uss.request({
   method: 'wallet_watchAsset',
   params: [{ type: 'ERC20', options: { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', symbol: 'USDC', decimals: 6 } }],
 });
@@ -144,7 +144,7 @@ It shows you what your RPC says you have approved, and it offers no guarantees.
 Verify the loop against a chain you control:
 
 ```sh
-# grant, from the same test key the wallet holds
+# grant, from the same key the wallet holds
 cast send $TOKEN "approve(address,uint256)" $SPENDER $(cast max-uint) --rpc-url $RPC --private-key $KEY
 cast send $NFT   "setApprovalForAll(address,bool)" $OPERATOR true    --rpc-url $RPC --private-key $KEY
 
@@ -160,13 +160,13 @@ Automated Chrome runners do not reliably load unpacked MV3 extensions, so this b
 1. Run `npm ci && npm run check && npm run package`.
 2. Start a chain-1 fork: `anvil --fork-url "$YOUR_ARCHIVE_RPC" --chain-id 1`. Keep it bound to localhost.
 3. Open `chrome://extensions`, enable Developer mode, click **Load unpacked**, and select the generated `dist/` directory. Confirm Chrome reports no manifest or service-worker errors.
-4. Open UnSafe Wallet and set up an account with a disposable passphrase: create a new wallet (generating a Secret Recovery Phrase), restore one by Secret Recovery Phrase, or import Anvil account zero (`0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80`) by private key. Confirm the permanent red **test keys only / never fund this** banner remains visible on every popup screen.
+4. Open United Starship and set up an account with a fresh passphrase: create a new wallet (generating a Secret Recovery Phrase), restore one by Secret Recovery Phrase, or import Anvil account zero (`0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80`) by private key. Confirm the permanent **verify the RPC URL and chain ID** caution bar remains visible on every popup screen.
 5. Add `http://127.0.0.1:8545` as a network with chain ID `1`, then select it. Confirm the displayed address balance matches `cast balance <address> --rpc-url http://127.0.0.1:8545`.
 6. Change that balance through the fork (`cast rpc anvil_setBalance <address> 0x21e19e0c9bab2400000 --rpc-url http://127.0.0.1:8545`), refresh the popup, and confirm the new value appears. This proves chain-1 balance reads use the configured fork rather than a hosted API.
 7. From Tokens, add a contract that exists in the fork - mainnet USDC (`0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48`) is convenient. Confirm it is accepted on the chain-1 fork and `balanceOf` matches a direct `cast call` against the same RPC. For plain non-forked Anvil, deploy any ERC-20 and add its address instead.
-8. Serve `tests/fixtures/dapp.html` from localhost, connect through the discovered `io.blaicos.unsafe` EIP-6963 provider, and approve the site. Confirm `window.ethereum` was not replaced if another wallet was already present.
+8. Serve `tests/fixtures/dapp.html` from localhost, connect through the discovered `inc.callister.unitedstarship` EIP-6963 provider, and approve the site. Confirm `window.ethereum` was not replaced if another wallet was already present.
 9. Submit the example `eth_sendTransaction`, approve the extension window, and confirm the returned hash/receipt on Anvil. Repeat once with explicit `gasPrice` to cover legacy signing; the default path covers EIP-1559.
-10. Exercise `personal_sign`, `eth_signTypedData_v4`, `wallet_addEthereumChain`, `wallet_switchEthereumChain`, and `wallet_watchAsset`; approve each request and verify the result in the popup/dapp.
+10. Exercise `personal_sign`, `eth_signTypedData_v4`, `wallet_addEthereumChain`, `wallet_switchEthereumChain`, and `wallet_watchAsset`; approve each request and verify the result in the popup/dapp. Confirm each approval screen names the chain ID and RPC URL it is about to use.
 11. From **Approvals**, scan the fork (start with **Whole chain** on a short local chain, or the fork-point default on a fork). Grant an unlimited ERC-20 approval and an NFT `setApprovalForAll` beforehand, confirm both appear with the `UNLIMITED` / `All items` flags, revoke them, and confirm `cast call` reports `allowance() == 0` and `isApprovedForAll() == false` against the same RPC.
 
 Record the Chrome version, fork command (with secrets removed), transaction hashes, and screenshots for the release review.
@@ -177,25 +177,25 @@ Record the Chrome version, fork command (with secrets removed), transaction hash
 npm run package
 ```
 
-This creates `artifacts/unsafe-wallet-0.1.0.zip` containing only the bundled MV3 extension. Production output contains no remote scripts, `eval`, source-map fetches, or CDN assets.
+This creates `artifacts/united-starship-0.1.0.zip` containing only the bundled MV3 extension. Production output contains no remote scripts, `eval`, source-map fetches, or CDN assets.
 
 ### Store submission assets
 
 The full Chrome Web Store submission kit is prepared in [`store/`](store/) and [`docs/`](docs/); the maintainer's remaining step is a guided dashboard flow (see the submission runbook noted below):
 
-- **Listing copy** - [`store/LISTING.md`](store/LISTING.md): name, <=132-char summary, Developer Tools category, full description (with the "why UnSafe vs MetaMask" narrative above), single-purpose statement, and paste-ready justifications for every permission and host permission.
-- **Privacy policy** - [`store/PRIVACY.md`](store/PRIVACY.md) plus the hostable [`docs/privacy.html`](docs/privacy.html) (served via GitHub Pages at `https://darkartistry.github.io/unsafe-wallet/privacy.html`).
+- **Listing copy** - [`store/LISTING.md`](store/LISTING.md): name, <=132-char summary, Developer Tools category, full description (with the "why United Starship vs MetaMask" narrative above), single-purpose statement, and paste-ready justifications for every permission and host permission.
+- **Privacy policy** - [`store/PRIVACY.md`](store/PRIVACY.md) plus the hostable [`docs/privacy.html`](docs/privacy.html) (served via GitHub Pages at `https://callister-inc.github.io/mjolnir/privacy.html`).
 - **Data-safety answers** - [`store/DATA-SAFETY.md`](store/DATA-SAFETY.md) for the dashboard's data-use form.
 - **Brand + icons** - [`store/BRAND.md`](store/BRAND.md) (rationale), the manifest icon set `public/icons/icon-{16,32,48,128}.png`, the 128 store icon and promo/marquee tiles in [`store/assets/`](store/assets/). All are generated from `public/icon.svg` via `npm run brand`.
 - **Store screenshots** - [`store/screenshots/`](store/screenshots/): 1280x800 shots of the create-wallet backup step, the multi-account switcher, the network switcher with logos, the token list with logos, the live RPC balance, the onboarding hero, and the approvals inspector (list and revoke).
 
 ### Captain decision required: listed vs unlisted
 
-The authoritative product plan warns that a public wallet branded “UnSafe” and able to sign chain-1 transactions may draw review scrutiny despite the persistent test-key warning. **Do not choose the listing visibility implicitly.** The reliable MVP distribution path is an **unlisted Chrome Web Store listing**; the captain must decide listed vs unlisted before submission. Load-unpacked remains the primary development path.
+The authoritative product plan warns that a wallet which signs on live chains without consumer guardrails may draw store-review scrutiny; that is a function of the capability, not the name, and it has not changed. What the listing must not do is overclaim: the copy describes what the wallet does and states plainly what it does not check. **Do not choose the listing visibility implicitly.** The reliable MVP distribution path is an **unlisted Chrome Web Store listing**; the captain must decide listed vs unlisted before submission. Load-unpacked remains the primary development path.
 
 ## Security posture and MVP limits
 
-- Warn, do not block: UnSafe does not decide whether an endpoint, chain ID, token, RPC method, or transaction is safe.
+- Show, do not decide: United Starship does not judge whether an endpoint, chain ID, token, RPC method, or transaction is safe. It shows you what it is about to do - including the chain ID and RPC URL on every approval - and then does it.
 - Full BIP-39 HD wallet: multiple accounts, seed-phrase and private-key import, and reveal seed / show private key behind the passphrase, all restorable from your own Secret Recovery Phrase; the remaining limits are no developer-run cloud recovery service, no hardware wallet, no cloud sync, no simulation, no phishing detection, and no production-vault claims.
 - Unlock state is intentionally lost with the offscreen document/browser session.
 - The broad host permission is necessary because the user may configure any RPC hostname. No other destination is compiled into runtime code.
@@ -204,9 +204,9 @@ The authoritative product plan warns that a public wallet branded “UnSafe” a
 
 ## Brand, onboarding, and the 3D mascot
 
-- The visual identity is a **voxel brain-hammer** (AI brain + developer's hammer) on a cool graphite/steel palette with a single hazard-amber accent, deliberately distinct from MetaMask. See [`store/BRAND.md`](store/BRAND.md); all marks are generated from one source (`scripts/make-logo.mjs`, `npm run brand`).
-- First install opens an **onboarding hero page** (`onboarding.html`) with the "test keys only" warning, the value proposition, and the create-or-import wallet setup flow.
-- That hero shows an animated **3D mascot** built with three.js, lazy-loaded and code-split (`dist/mascot.js`) so it never touches the popup or service-worker path; it degrades to the static logo when WebGL is unavailable. Build details and how to swap the model are in [`docs/3d-mascot.md`](docs/3d-mascot.md).
+- The visual identity is **the courier**: an original faceted exploration starship - a flat broad delta hull, upswept wingtips, twin canted fins - on a cool graphite/steel palette with a single hazard-amber accent, deliberately distinct from MetaMask and modelled on no existing franchise ship. See [`store/BRAND.md`](store/BRAND.md); all marks are generated from one source (`scripts/make-logo.mjs`, `npm run brand`).
+- First install opens an **onboarding hero page** (`onboarding.html`) with the permanent caution bar, the value proposition, and the create-or-import wallet setup flow.
+- That hero shows an animated **3D mascot** built with three.js - the same ship, which turns a full 360 degrees to keep its nose on your cursor, banks into the turn, and drifts when you leave it alone, with sparse star streaks flying past along whatever heading it is pointing (dropped under `prefers-reduced-motion`). It is lazy-loaded and code-split (`dist/mascot.js`) so it never touches the popup or service-worker path, and it degrades to the static logo when WebGL is unavailable. Build details and how to swap the model are in [`docs/3d-mascot.md`](docs/3d-mascot.md).
 
 ## Scripts
 

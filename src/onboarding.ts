@@ -18,13 +18,13 @@ async function call<T>(method: string, params: Record<string, unknown> = {}): Pr
 const heroHtml = `
   <div class="hero ob" id="hero">
     <canvas id="mascot-canvas"></canvas>
-    <div class="hero-fallback"><img src="icons/icon-128.png" alt="UnSafe Wallet" /></div>
+    <div class="hero-fallback"><img src="icons/icon-128.png" alt="United Starship" /></div>
   </div>`;
 
 const headHtml = `
   <div class="ob-head">
-    <div class="wm"><span>Un</span>Safe Wallet</div>
-    <div class="tag">A full HD wallet for local and forked-chain testing - guardrail-free, test keys only.</div>
+    <div class="wm"><span>U</span>nited Starship</div>
+    <div class="tag">A full HD wallet that does what you tell it - any network, any RPC, any token.</div>
   </div>`;
 
 const featsHtml = `
@@ -38,10 +38,10 @@ function startCard(): string {
   return `
     <div class="card ob-import">
       <h2>Get started</h2>
-      <p class="muted" style="margin:0 0 6px">Open <b>UnSafe Wallet</b> from your browser toolbar, then:</p>
+      <p class="muted" style="margin:0 0 6px">Open <b>United Starship</b> from your browser toolbar, then:</p>
       <ul class="ob-steps">
         <li><b>Create a new wallet</b> - generate a 12- or 24-word Secret Recovery Phrase, back it up, and confirm.</li>
-        <li><b>Import an existing wallet</b> - restore from a Secret Recovery Phrase, or import a single account by private key (the Anvil/Foundry test-key path).</li>
+        <li><b>Import an existing wallet</b> - restore from a Secret Recovery Phrase, or import a single account by private key.</li>
       </ul>
       <p class="muted dim" style="margin:12px 0 0">Your phrase and keys are encrypted locally (PBKDF2, 310k rounds) and the decrypted material lives only in an offscreen document's memory. Nothing is ever transmitted.</p>
     </div>`;
@@ -53,13 +53,13 @@ function doneCard(current: ObState): string {
       <div class="ob-done">
         <div class="chk">✓</div>
         <strong>Your wallet is ready</strong>
-        <p class="muted">Open <b>UnSafe Wallet</b> from your toolbar to manage accounts, switch networks, watch tokens, and connect to a dapp.</p>
+        <p class="muted">Open <b>United Starship</b> from your toolbar to manage accounts, switch networks, watch tokens, and connect to a dapp.</p>
         ${current.keyring.address ? `<p class="address">${escapeHtml(current.keyring.accounts[0]?.name ?? 'Account')} · ${escapeHtml(current.keyring.address)}</p>` : ''}
       </div>
     </div>`;
 }
 
-const footHtml = `<p class="ob-foot muted dim">Open source and MIT licensed. UnSafe Wallet coexists with MetaMask via EIP-6963; it never replaces it.</p>`;
+const footHtml = `<p class="ob-foot muted dim">Open source and MIT licensed. United Starship coexists with MetaMask via EIP-6963; it never replaces it.</p>`;
 
 // Lazy-mount the 3D mascot over the static-logo fallback when WebGL is available.
 function mountMascot() {

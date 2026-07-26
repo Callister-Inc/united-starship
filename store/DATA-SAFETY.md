@@ -1,11 +1,12 @@
-# UnSafe Wallet - Data Safety / Privacy Practices Answers
+# United Starship - Data Safety / Privacy Practices Answers
 
 Dashboard-ready answers for the Chrome Web Store "Privacy practices" and data-use form.
+Publisher / data controller: **Callister Inc**.
 
 In the Chrome Web Store sense, "collect" means transmitting user data off the user's device to the developer or a third party.
-By that definition, UnSafe Wallet collects nothing.
+By that definition, United Starship collects nothing.
 All of the extension's data (the encrypted vault - the Secret Recovery Phrase and any imported private keys - plus configured networks, added tokens, and per-site permissions) is stored locally in chrome.storage.local on the user's own device and is never transmitted to the developer or to any third party.
-The extension's only runtime network egress is JSON-RPC requests to an RPC endpoint the user configures themselves.
+The extension's only runtime network egress is JSON-RPC requests to an RPC endpoint the user configures themselves. There is no developer-controlled server anywhere in its operation, and no third-party service is consulted about the user's networks, tokens, addresses, or transactions.
 
 ## Data category answers
 
@@ -23,7 +24,7 @@ For each standard category, the question is whether the extension collects or tr
 ## Required certifications
 
 - We do NOT sell or share user data with third parties: certified true. No data is sold or shared with anyone; all data stays on the user's device.
-- We do NOT use or transfer user data for purposes unrelated to the extension's single purpose: certified true. The extension performs no data transfer to the developer at all, and everything it does serves its single purpose (a developer wallet for testing against user-configured EVM chains).
+- We do NOT use or transfer user data for purposes unrelated to the extension's single purpose: certified true. The extension performs no data transfer to the developer at all, and everything it does serves its single purpose (a wallet that holds the user's keys and acts on the user's instructions against user-configured EVM networks).
 - We do NOT use or transfer user data to determine creditworthiness or for lending purposes: certified true. The extension does no such thing.
 
 ## Encryption in transit

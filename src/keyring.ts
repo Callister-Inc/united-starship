@@ -3,7 +3,7 @@ import { english, generateMnemonic, mnemonicToAccount, privateKeyToAccount } fro
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english';
 
-// UnSafe Wallet keyring: pure key/mnemonic crypto with no chrome/DOM dependency, so
+// United Starship keyring: pure key/mnemonic crypto with no chrome/DOM dependency, so
 // it can be unit-tested and reused by the offscreen document. All BIP-39/BIP-32/44
 // work goes through viem (which wraps the audited @scure libraries); we never hand-roll
 // derivation. HD accounts use the standard Ethereum path m/44'/60'/0'/0/index.
@@ -16,7 +16,7 @@ export interface EncryptedVault {
   ciphertext: string;
 }
 
-// The legacy single-key vault (UnSafe Wallet 0.1). Still decryptable so an existing
+// The legacy single-key vault (v1, shipped before the HD vault). Still decryptable so an existing
 // install migrates its one imported key into the multi-account model on first unlock.
 export interface LegacyVault {
   version: 1;

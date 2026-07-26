@@ -3,20 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>UnSafe Wallet</title>
+    <title>United Starship</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <div class="warning">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 22.5 20.5H1.5L12 3Z" fill="#1a1300"/><path d="M12 9.5v4.6" stroke="#FFC400" stroke-width="2.1" stroke-linecap="round"/><circle cx="12" cy="17.4" r="1.25" fill="#FFC400"/></svg>
-      <span><b>UnSafe</b> - test keys only. Never fund this wallet.</span>
+    <div class="caution">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 10.6v6.1" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="7.4" r="1.15" fill="currentColor"/></svg>
+      <span><b>Verify the RPC URL and chain ID before you connect or sign.</b> No network or phishing checks stand in the way.</span>
     </div>
     <!-- Persistent animated-mascot hero, kept OUTSIDE #app so the popup's re-renders never
          remount the three.js scene. popup.js lazy-injects mascot.js when WebGL is available
          and reduced-motion is off; the static logo is the fallback. -->
     <div class="hero popup-hero" id="hero" data-mascot="compact">
       <canvas id="mascot-canvas"></canvas>
-      <div class="hero-fallback"><img src="icons/icon-128.png" alt="UnSafe Wallet" /></div>
+      <div class="hero-fallback"><img src="icons/icon-128.png" alt="United Starship" /></div>
     </div>
     <main id="app"><p class="muted">Loading…</p></main>
     <script src="popup.js"></script>

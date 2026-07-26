@@ -44,6 +44,10 @@ export interface PendingApproval {
   title: string;
   payload: unknown;
   createdAt: number;
+  // The network this request will be signed against, stamped when the approval is queued.
+  // The wallet applies no network checks of its own, so the approval screen shows the chain
+  // ID and RPC URL verbatim: that is what the user is being asked to verify.
+  network?: { name: string; chainId: Hex; rpcUrl: string };
 }
 
 export const DEFAULT_NETWORK: NetworkConfig = {

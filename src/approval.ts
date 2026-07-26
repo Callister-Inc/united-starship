@@ -31,9 +31,14 @@ async function render() {
       <h1 style="margin-top:10px">${escapeHtml(pending.title)}</h1>
       <p class="muted" style="margin-bottom:6px">Requested by</p>
       <div class="req-origin">${escapeHtml(pending.origin)}</div>
+      ${pending.network ? `<h2>Signing against</h2>
+      <div class="req-net">
+        <div class="row"><strong>${escapeHtml(pending.network.name)}</strong><span class="spacer"></span><span class="pill mono">chain ${escapeHtml(pending.network.chainId)}</span></div>
+        <div class="mono req-rpc">${escapeHtml(pending.network.rpcUrl)}</div>
+      </div>` : ''}
       <h2>Review exact request</h2>
       <pre>${escapeHtml(JSON.stringify(pending.payload, null, 2))}</pre>
-      <p class="muted">UnSafe warns but does not simulate, block, score, or send this request to any external detection service.</p>
+      <p class="muted">Check the chain ID and RPC URL above before you approve. United Starship sends this request to that endpoint exactly as written: it does not simulate, block, score, or forward it to any external service.</p>
       <div class="approval-actions"><button class="secondary" id="reject">Reject</button><button id="approve">Approve</button></div>
     </div>`;
   document.querySelector('#reject')?.addEventListener('click', () => void decide(false));
