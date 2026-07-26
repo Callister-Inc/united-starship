@@ -2,6 +2,7 @@ import type { AccountMeta, NetworkConfig, SitePermission, TokenConfig } from './
 import { shortAddress } from './shared';
 import { NETWORK_CATALOG, TOKEN_CATALOG, catalogTokensForChain, type CatalogNetwork } from './catalog';
 import { formatAllowance, formatExpiry, kindLabel, revokeCall, type ApprovalRow, type ApprovalScanRecord, type ApprovalTxState } from './approvals';
+import { explorerTxUrl, formatFee, sendRecordLabel, type SendAssetKind, type SendQuote, type SendRecord } from './send';
 
 type Hex = `0x${string}`;
 
@@ -38,8 +39,25 @@ type ApprovalsState = {
 const app = document.querySelector<HTMLElement>('#app')!;
 let state: UiState | null = null;
 
+type SendState = { records: SendRecord[]; busy: boolean; explorer?: string };
+
+/** The send composer's own state. Held here so a re-render never loses what was typed. */
+type SendForm = {
+  kind: SendAssetKind;
+  asset?: Hex;
+  tokenId?: string;
+  /** Label for a fixed (NFT) asset the composer was opened on. */
+  assetLabel?: string;
+  to: string;
+  amount: string;
+  step: 'form' | 'review';
+  quote: SendQuote | null;
+  busy: boolean;
+  error: string;
+};
+
 // view routing
-let view: 'main' | 'create' | 'import' | 'reveal-seed' | 'reveal-key' = 'main';
+let view: 'main' | 'create' | 'import' | 'reveal-seed' | 'reveal-key' | 'send' = 'main';
 let tab: 'tokens' | 'sites' | 'approvals' = 'tokens';
 let menu: 'none' | 'account' | 'network' = 'none';
 let feedback = '';
@@ -56,6 +74,11 @@ let approvalRange = 'auto';
 let approvalConfirm: { ids: string[]; kind: 'revoke' } | null = null;
 let approvalEdit: string | null = null; // row id whose inline "set an exact allowance" form is open
 let approvalPoll: ReturnType<typeof setTimeout> | null = null;
+
+// send composer + the recent-send strip on the wallet view
+let send: SendForm | null = null;
+let sends: SendState | null = null;
+let sendPoll: ReturnType<typeof setTimeout> | null = null;
 
 // create-wallet flow (the seed is held only in this popup's memory until the final commit)
 type CreateFlow = { step: 1 | 2 | 3; wordCount: 12 | 24; passphrase: string; mnemonic: string; saved: boolean; quiz: number[] };
@@ -86,8 +109,9 @@ async function refresh(message = '') {
     state = await call<UiState>('GET_STATE');
     render();
     // The approvals record is keyed by (chain, RPC, account), so any state change that can
-    // switch those has to re-read it.
+    // switch those has to re-read it. Send records are filtered the same way.
     if (view === 'main' && menu === 'none' && tab === 'approvals') void loadApprovals();
+    if (view === 'main' && menu === 'none' && state.keyring.unlocked) void loadSends();
   } catch (error) {
     app.innerHTML = `<h1 class="center">Something went wrong</h1><div class="error">${escapeHtml(error instanceof Error ? error.message : error)}</div><button id="retry">Retry</button>`;
     document.querySelector('#retry')?.addEventListener('click', () => void refresh());
@@ -371,6 +395,125 @@ function networkMenuView(current: UiState): string {
     <p class="muted dim">No network allowlist. Any chain ID, any HTTP(S) RPC host - local, forked or live - passed through verbatim.</p>`;
 }
 
+// --- send ----------------------------------------------------------------
+
+function sendAssetValue(form: SendForm): string {
+  return form.kind === 'native' ? 'native' : `${form.kind}:${form.asset}`;
+}
+
+function sendSymbol(current: UiState, form: SendForm): string {
+  if (form.kind === 'native') return current.activeNetwork.symbol;
+  const token = current.tokens.find((entry) => entry.networkId === current.activeNetworkId && entry.address.toLowerCase() === form.asset?.toLowerCase());
+  return token?.symbol ?? form.assetLabel ?? 'asset';
+}
+
+function sendBalanceText(current: UiState, form: SendForm): string {
+  if (form.kind === 'native') return current.nativeBalance ? `${fmtBalance(current.nativeBalance.formatted)} ${current.activeNetwork.symbol}` : 'unavailable';
+  const token = current.tokens.find((entry) => entry.networkId === current.activeNetworkId && entry.address.toLowerCase() === form.asset?.toLowerCase());
+  const balance = token ? current.tokenBalances[token.id]?.formatted : undefined;
+  if (balance !== undefined) return `${fmtBalance(balance)} ${token?.symbol ?? ''}`.trim();
+  return form.quote ? `${fmtBalance(form.quote.spendable)} ${form.quote.symbol}` : 'unknown';
+}
+
+function kv(label: string, value: string, mono = false): string {
+  return `<div class="kv"><span class="kv-k">${escapeHtml(label)}</span><span class="kv-v${mono ? ' address' : ''}">${escapeHtml(value)}</span></div>`;
+}
+
+function sendReviewHtml(form: SendForm): string {
+  const quote = form.quote;
+  if (!quote) return '';
+  const isNft = quote.kind === 'erc721' || quote.kind === 'erc1155';
+  const feeText = formatFee(BigInt(quote.feeWei), quote.nativeSymbol);
+  const perGas = quote.maxFeePerGas ?? quote.gasPrice ?? '0x0';
+  const total = quote.kind === 'native' ? BigInt(quote.call.value) + BigInt(quote.feeWei) : BigInt(quote.feeWei);
+  return `
+    <div class="card send-review">
+      <strong>Confirm this transfer</strong>
+      <div class="kv-list">
+        ${kv('Sending', isNft ? `${quote.symbol} #${quote.tokenId}${quote.kind === 'erc1155' ? ` × ${quote.amount}` : ''}` : `${quote.amount} ${quote.symbol}`)}
+        ${kv('To', quote.to, true)}
+        ${quote.asset ? kv('Contract', quote.asset, true) : ''}
+        ${kv('Network', `${quote.networkName} · chain ${quote.chainId}`)}
+        ${kv('RPC', quote.rpcUrl, true)}
+        ${kv('Gas', `${BigInt(quote.gas).toString(10)} @ ${formatFee(BigInt(perGas), quote.nativeSymbol)}/gas`)}
+        ${kv('Fee ceiling', feeText)}
+        ${kv(quote.kind === 'native' ? 'Total debit' : 'Costs', formatFee(total, quote.nativeSymbol))}
+      </div>
+      <ul class="apr-calls">
+        <li>
+          <span class="address">${escapeHtml(quote.call.summary.replaceAll(quote.to, shortAddress(quote.to)).replaceAll(quote.from, shortAddress(quote.from)))}</span>
+          <span class="address dim">to ${escapeHtml(shortAddress(quote.call.to))} · value ${escapeHtml(BigInt(quote.call.value).toString(10))} wei${quote.call.data === '0x' ? '' : ` · ${escapeHtml(quote.call.data.slice(0, 10))}…`}</span>
+        </li>
+      </ul>
+      ${quote.warnings.map((warning) => `<div class="send-warn">${escapeHtml(warning)}</div>`).join('')}
+      <p class="muted dim">Signed by this account's key in the wallet's keyring and broadcast to the RPC above. Nothing is simulated, scored, or sent anywhere else.</p>
+      <div class="row">
+        <button class="small secondary" id="send-back" ${form.busy ? 'disabled' : ''}>Back</button>
+        <button class="small" id="send-go" ${form.busy ? 'disabled' : ''}>${form.busy ? 'Signing…' : 'Sign and send'}</button>
+      </div>
+    </div>`;
+}
+
+function sendView(current: UiState): string {
+  if (!send) return '';
+  const form = send;
+  const tokens = current.tokens.filter((token) => token.networkId === current.activeNetworkId);
+  const isNft = form.kind === 'erc721' || form.kind === 'erc1155';
+  const symbol = sendSymbol(current, form);
+  const head = `
+    <div class="menu-head"><button class="icon-btn" id="send-close" aria-label="Back">‹</button><strong>Send</strong></div>
+    ${form.error ? `<div class="error">${escapeHtml(form.error)}</div>` : ''}`;
+
+  if (form.step === 'review') return `${head}${sendReviewHtml(form)}`;
+
+  const assetField = isNft
+    ? `<div class="kv-list send-fixed">${kv('Item', `${form.assetLabel ?? symbol} #${form.tokenId}`)}${kv('Contract', form.asset ?? '', true)}</div>`
+    : `<label>Asset
+        <select name="asset" id="send-asset">
+          <option value="native" ${form.kind === 'native' ? 'selected' : ''}>${escapeHtml(current.activeNetwork.symbol)} · native coin</option>
+          ${tokens.map((token) => `<option value="erc20:${escapeHtml(token.address)}" ${form.asset?.toLowerCase() === token.address.toLowerCase() ? 'selected' : ''}>${escapeHtml(token.symbol)} · ${escapeHtml(shortAddress(token.address))}</option>`).join('')}
+        </select>
+      </label>`;
+
+  const amountField = form.kind === 'erc721' ? '' : `
+    <label>
+      <span class="row between"><span>${form.kind === 'erc1155' ? 'How many' : 'Amount'}</span><button type="button" class="linkish" id="send-max">Max</button></span>
+      <input name="amount" inputmode="decimal" autocomplete="off" required value="${escapeHtml(form.amount)}" placeholder="${form.kind === 'erc1155' ? 'e.g. 1' : 'e.g. 0.25'}" />
+    </label>
+    <p class="muted dim send-bal">Balance: ${escapeHtml(sendBalanceText(current, form))}</p>`;
+
+  return `
+    ${head}
+    <form id="send-form" class="stack card">
+      ${assetField}
+      <label>To<input name="to" autocomplete="off" autocapitalize="off" spellcheck="false" required value="${escapeHtml(form.to)}" placeholder="0x… recipient address" /></label>
+      ${amountField}
+      <button ${form.busy ? 'disabled' : ''}>${form.busy ? 'Estimating…' : 'Review'}</button>
+    </form>
+    <p class="muted dim">The recipient is checked for shape and EIP-55 checksum only. There is no address book, no name resolution and no scam list: verify the address and the network yourself.</p>`;
+}
+
+/** The pending/confirmed strip under the balance card. */
+function sendActivityHtml(current: UiState): string {
+  const records = sends?.records ?? [];
+  if (!records.length) return '';
+  return `<div class="act-list">${records.slice(0, 3).map((record) => {
+    const url = record.hash ? explorerTxUrl(sends?.explorer, record.hash) : undefined;
+    const state = record.status === 'confirmed' ? 'ok' : record.status === 'failed' ? 'bad' : 'pending';
+    const label = record.status === 'confirmed' ? 'Confirmed' : record.status === 'failed' ? 'Failed' : record.status === 'signing' ? 'Signing…' : 'Pending';
+    return `
+      <div class="act-row ${state}">
+        <span class="act-dot"></span>
+        <span class="act-meta">
+          <span class="act-title">${escapeHtml(`${label} · ${sendRecordLabel(record)}`)}</span>
+          <span class="address">to ${escapeHtml(shortAddress(record.to))}${record.blockNumber ? ` · block ${record.blockNumber.toLocaleString()}` : ''}</span>
+          ${record.error ? `<span class="act-err">${escapeHtml(record.error)}</span>` : ''}
+        </span>
+        ${record.hash ? `<span class="act-hash">${copyChip(record.hash, { title: 'Copy transaction hash' })}${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener" class="act-link" title="Open in the block explorer">↗</a>` : ''}</span>` : ''}
+      </div>`;
+  }).join('')}${current.keyring.unlocked ? '' : ''}</div>`;
+}
+
 // --- unlocked wallet -----------------------------------------------------
 
 function tokensTab(current: UiState): string {
@@ -384,6 +527,7 @@ function tokensTab(current: UiState): string {
         ${tokenIcon(token)}
         <span class="asset-meta"><span class="asset-sym">${escapeHtml(token.symbol)}</span>${copyChip(token.address, { title: 'Copy contract address' })}</span>
         <span class="asset-bal">${balance?.formatted !== undefined ? `${fmtBalance(balance.formatted)}` : `<span class="dim">${escapeHtml(balance?.error ? 'no balance' : '—')}</span>`}</span>
+        <button class="small secondary" data-send-token="${escapeHtml(token.address)}">Send</button>
         <button class="icon-btn danger" data-remove-token="${escapeHtml(token.id)}" title="Remove">×</button>
       </div>`;
   }).join('') : '<p class="muted">No tokens watched on this network yet.</p>';
@@ -623,7 +767,9 @@ function walletView(current: UiState): string {
     <div class="card balance-card">
       <button class="copy-addr" id="copy-address" title="Copy address">${escapeHtml(active ? shortAddress(active.address) : '')} <span class="copy-ico">⧉</span></button>
       ${bal ? `<div class="balance">${fmtBalance(bal.formatted)}<span class="sym">${escapeHtml(current.activeNetwork.symbol)}</span></div>` : `<div class="balance rpc-down">RPC unavailable</div>`}
+      <div class="balance-actions"><button class="small" id="open-send">Send</button></div>
     </div>
+    ${sendActivityHtml(current)}
     <nav class="tabs three">
       ${([['tokens', 'Tokens'], ['sites', 'Sites'], ['approvals', 'Approvals']] as const)
         .map(([name, label]) => `<button data-tab="${name}" class="${tab === name ? 'active' : ''}">${label}</button>`).join('')}
@@ -639,6 +785,7 @@ function viewBody(current: UiState): string {
   if ((view === 'reveal-seed' || view === 'reveal-key') && reveal) return revealView(current);
   if (!current.keyring.exists) return welcomeView();
   if (!current.keyring.unlocked) return lockedView(current);
+  if (view === 'send' && send) return sendView(current);
   if (menu === 'account') return accountMenuView(current);
   if (menu === 'network') return networkMenuView(current);
   return walletView(current);
@@ -657,7 +804,7 @@ function render() {
   }
   app.innerHTML = `<div class="app-enter">${body}</div>`;
   bind();
-  onClick('#render-recover', () => { view = 'main'; menu = 'none'; tab = 'tokens'; approvalConfirm = null; approvalEdit = null; feedback = ''; void refresh(); });
+  onClick('#render-recover', () => { view = 'main'; menu = 'none'; tab = 'tokens'; approvalConfirm = null; approvalEdit = null; send = null; feedback = ''; void refresh(); });
 }
 
 function onSubmit(selector: string, handler: (values: Record<string, string>, form: HTMLFormElement) => Promise<void> | void) {
@@ -728,6 +875,7 @@ function bind() {
   });
 
   bindCopyChips();
+  bindSend();
   bindCreate();
   bindImport();
   bindReveal();
@@ -830,6 +978,149 @@ function bindNetworkMenu() {
     menu = 'none';
   });
   onSubmit('#network-form', async (values) => { const network = await call<{ id: string }>('NETWORK_ADD', values); await call('NETWORK_SWITCH', { id: network.id }); menu = 'none'; await refresh('Network added and selected.'); });
+}
+
+// --- send: compose, quote, submit, track ---------------------------------
+
+function stopSendPoll() {
+  if (sendPoll !== null) {
+    clearTimeout(sendPoll);
+    sendPoll = null;
+  }
+}
+
+function openSend(form: Partial<SendForm> & { kind: SendAssetKind }) {
+  send = { to: '', amount: '', step: 'form', quote: null, busy: false, error: '', ...form };
+  view = 'send';
+  feedback = '';
+  render();
+}
+
+/** Read the composer's inputs back into state, so a re-render never discards them. */
+function captureSendForm() {
+  if (!send) return;
+  const root = document.querySelector<HTMLFormElement>('#send-form');
+  if (!root) return;
+  const values = Object.fromEntries(new FormData(root)) as Record<string, string>;
+  send.to = values.to ?? send.to;
+  send.amount = values.amount ?? send.amount;
+}
+
+function sendParams(form: SendForm): Record<string, unknown> {
+  return {
+    kind: form.kind,
+    to: form.to,
+    amount: form.amount,
+    ...(form.asset ? { asset: form.asset } : {}),
+    ...(form.tokenId === undefined ? {} : { tokenId: form.tokenId }),
+  };
+}
+
+async function quoteSend(params: Record<string, unknown>): Promise<SendQuote | null> {
+  if (!send) return null;
+  send.busy = true;
+  send.error = '';
+  render();
+  try {
+    const quote = await call<SendQuote>('SEND_QUOTE', params);
+    send.busy = false;
+    send.quote = quote;
+    return quote;
+  } catch (error) {
+    send.busy = false;
+    send.quote = null;
+    send.error = error instanceof Error ? error.message : String(error);
+    render();
+    return null;
+  }
+}
+
+/**
+ * Poll the worker's send records. A record that settles while we were watching means the
+ * chain state moved, so balances are re-read; without that the balance card would keep
+ * showing the pre-send figure until something else refreshed it.
+ */
+async function loadSends(): Promise<void> {
+  stopSendPoll();
+  if (view !== 'main' || menu !== 'none' || !state?.keyring.unlocked) return;
+  let settled = false;
+  try {
+    const next = await call<SendState>('SEND_STATE');
+    const before = new Map((sends?.records ?? []).map((record) => [record.id, record.status]));
+    settled = next.records.some((record) => {
+      const previous = before.get(record.id);
+      return previous !== undefined && previous !== record.status && (record.status === 'confirmed' || record.status === 'failed');
+    });
+    sends = next;
+  } catch {
+    return; // the strip is additive; a failure here must not take the wallet view down
+  }
+  if (settled) {
+    await refresh();
+    return;
+  }
+  render();
+  if (sends?.busy) sendPoll = setTimeout(() => void loadSends(), 1200);
+}
+
+function bindSend() {
+  if (view !== 'send' || !send) return;
+  const form = send;
+  onClick('#send-close', () => { send = null; view = 'main'; feedback = ''; void refresh(); });
+  onClick('#send-back', () => { form.step = 'form'; form.error = ''; render(); });
+
+  const asset = document.querySelector<HTMLSelectElement>('#send-asset');
+  asset?.addEventListener('change', () => {
+    captureSendForm();
+    const [kind, address] = asset.value.split(':');
+    form.kind = kind === 'erc20' ? 'erc20' : 'native';
+    form.asset = kind === 'erc20' ? address as Hex : undefined;
+    form.quote = null;
+    form.error = '';
+    render();
+  });
+
+  onClick('#send-max', () => {
+    captureSendForm();
+    void (async () => {
+      // Max comes from the quote's own gas and fee numbers - never from the displayed
+      // balance - so the amount can never disagree with the transaction that gets built.
+      const quote = await quoteSend({ ...sendParams(form), amount: '' });
+      if (!quote) return;
+      form.amount = quote.spendable;
+      render();
+    })();
+  });
+
+  onSubmit('#send-form', async (values) => {
+    form.to = values.to ?? '';
+    form.amount = values.amount ?? form.amount;
+    const quote = await quoteSend(sendParams(form));
+    if (!quote) return;
+    form.step = 'review';
+    render();
+  });
+
+  onClick('#send-go', () => void (async () => {
+    form.busy = true;
+    render();
+    try {
+      const record = await call<SendRecord>('SEND_SUBMIT', sendParams(form));
+      send = null;
+      view = 'main';
+      sends = null; // force the next poll to treat this as the first sighting
+      if (record.status === 'failed') {
+        setFeedback(record.error ?? 'The transaction could not be broadcast.', true);
+      } else {
+        setFeedback(`Sent ${sendRecordLabel(record)}. Tracking it below until it mines.`);
+      }
+      await refresh();
+    } catch (error) {
+      form.busy = false;
+      form.error = error instanceof Error ? error.message : String(error);
+      render();
+    }
+  })());
 }
 
 // --- approvals: load, poll, act ------------------------------------------
@@ -941,6 +1232,8 @@ function bindWallet() {
   onClick('#open-accounts', () => { menu = 'account'; feedback = ''; render(); });
   onClick('#open-networks', () => { menu = 'network'; feedback = ''; render(); });
   onClick('#copy-address', () => state?.keyring.address && void copy(state.keyring.address, 'Address copied.'));
+  onClick('#open-send', () => openSend({ kind: 'native' }));
+  onData('[data-send-token]', (address) => { openSend({ kind: 'erc20', asset: address as Hex }); return false; });
   onData('[data-remove-token]', (id) => call('TOKEN_REMOVE', { id }));
   onData('[data-revoke]', (origin) => call('PERMISSION_REVOKE', { origin }));
   onData('[data-add-token]', async (key) => {

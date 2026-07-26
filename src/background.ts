@@ -29,6 +29,23 @@ import {
   type RpcFn,
   type TokenHint,
 } from './approvals';
+import {
+  NATIVE_DECIMALS,
+  buildSendCall,
+  feeCeiling,
+  formatAmount,
+  maxSendableNative,
+  normalizeRecipient,
+  parseAmount,
+  parseTokenCount,
+  parseTokenId,
+  type SendAssetKind,
+  type SendCall,
+  type SendDraft,
+  type SendQuote,
+  type SendRecord,
+} from './send';
+import { readErc1155Balance } from './nfts';
 import type { AccountMeta } from './shared';
 import type { AccountDescriptor, EncryptedVault } from './keyring';
 
@@ -639,6 +656,308 @@ async function refreshApprovalRow(id: string): Promise<ApprovalScanRecord | null
   return patchApprovalRecord(key, (current) => ({ ...current, rows: current.rows.map((entry) => entry.id === id ? refreshed : entry) }));
 }
 
+// --- send: native coin, ERC-20, ERC-721 / ERC-1155 ------------------------
+// A wallet-initiated send does NOT go through `requestApproval`: that opens a second window
+// and blocks on a resolver held in a module-level Map, which a service-worker eviction
+// destroys - fine for a dapp request that can be retried from the page, wrong for a transfer
+// the user started inside the wallet. The confirmation is an in-popup review card showing
+// the exact call (the approvals tab already works this way), and signing goes through the
+// same offscreen keyring and the same configured RPC.
+
+const SEND_KEPT_RECORDS = 12;
+const SEND_RECEIPT_TIMEOUT_MS = 180_000;
+const SEND_STALE_MS = 20_000;
+
+let activeSend = false;                 // one send is signed at a time
+const sendWatchers = new Set<string>(); // record ids with a live receipt watcher in this worker
+
+async function readSendRecords(): Promise<SendRecord[]> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.sends) as { sendTxs?: SendRecord[] };
+  return Array.isArray(stored.sendTxs) ? stored.sendTxs : [];
+}
+
+async function writeSendRecords(records: SendRecord[]): Promise<void> {
+  const kept = [...records].sort((a, b) => b.createdAt - a.createdAt).slice(0, SEND_KEPT_RECORDS);
+  await chrome.storage.local.set({ [STORAGE_KEYS.sends]: kept });
+}
+
+/** Read-modify-write against storage, never against a captured copy (see patchApprovalRecord). */
+async function patchSendRecord(id: string, patch: (record: SendRecord) => SendRecord): Promise<SendRecord | null> {
+  const records = await readSendRecords();
+  const found = records.find((entry) => entry.id === id);
+  if (!found) return null;
+  const next: SendRecord = { ...patch(found), updatedAt: Date.now() };
+  await writeSendRecords(records.map((entry) => entry.id === id ? next : entry));
+  return next;
+}
+
+interface ResolvedSend {
+  draft: SendDraft;
+  call: SendCall;
+  symbol: string;
+  decimals: number;
+  amountBase: bigint;
+  amountText: string;
+  amountProvided: boolean;
+  warnings: string[];
+}
+
+/** Symbol/decimals for the asset being sent: the watched token list first, then the chain. */
+async function sendAssetMetadata(state: Awaited<ReturnType<typeof getState>>, kind: SendAssetKind, asset: Hex): Promise<{ symbol: string; decimals: number }> {
+  if (kind === 'native') return { symbol: state.activeNetwork.symbol, decimals: NATIVE_DECIMALS };
+  const watched = state.tokens.find((token) => token.networkId === state.activeNetwork.id && token.address.toLowerCase() === asset.toLowerCase());
+  if (watched && kind === 'erc20') return { symbol: watched.symbol, decimals: watched.decimals };
+  const probed = await probeToken(state.activeNetwork, asset);
+  if (kind !== 'erc20') return { symbol: probed.symbol ?? probed.name ?? 'NFT', decimals: 0 };
+  if (probed.decimals === undefined) throw new Error('That contract does not report decimals(), so an amount cannot be scaled safely. Add it as a token first with explicit decimals.');
+  return { symbol: probed.symbol ?? watched?.symbol ?? 'TOKEN', decimals: probed.decimals };
+}
+
+/**
+ * Turn the popup's raw form values into the exact call that will be signed. Both SEND_QUOTE
+ * and SEND_SUBMIT go through here: the submit path never trusts a call built by the popup.
+ */
+async function resolveSend(state: Awaited<ReturnType<typeof getState>>, from: Hex, params: Record<string, unknown>): Promise<ResolvedSend> {
+  const kind = String(params.kind ?? 'native') as SendAssetKind;
+  if (kind !== 'native' && kind !== 'erc20' && kind !== 'erc721' && kind !== 'erc1155') throw new Error('Unknown asset kind');
+  const recipient = normalizeRecipient(String(params.to ?? ''), from);
+  const asset = kind === 'native' ? undefined : getAddress(String(params.asset ?? '')) as Hex;
+  if (kind !== 'native' && !asset) throw new Error('Pick an asset to send');
+  const { symbol, decimals } = await sendAssetMetadata(state, kind, asset ?? (from as Hex));
+
+  const rawAmount = String(params.amount ?? '').trim();
+  const amountProvided = rawAmount !== '';
+  const tokenId = kind === 'erc721' || kind === 'erc1155' ? parseTokenId(String(params.tokenId ?? '')) : undefined;
+
+  let amountBase: bigint;
+  if (kind === 'erc1155') amountBase = amountProvided ? parseTokenCount(rawAmount) : 1n;
+  else if (kind === 'erc721') amountBase = 1n;
+  else amountBase = amountProvided ? parseAmount(rawAmount, decimals) : 0n;
+
+  const draft: SendDraft = {
+    kind,
+    to: recipient.address,
+    ...(asset ? { asset } : {}),
+    ...(tokenId === undefined ? {} : { tokenId }),
+    amount: amountBase,
+  };
+  const warnings = [...recipient.warnings];
+  if ((kind === 'native' || kind === 'erc20') && amountProvided && amountBase === 0n) {
+    warnings.push('The amount is zero, so this transfer moves nothing and still costs a fee.');
+  }
+  return {
+    draft,
+    call: buildSendCall(draft, from),
+    symbol,
+    decimals,
+    amountBase,
+    amountText: kind === 'erc721' ? '1' : kind === 'erc1155' ? amountBase.toString(10) : formatAmount(amountBase, decimals),
+    amountProvided,
+    warnings,
+  };
+}
+
+/** Ask the node what this call costs. Estimation failures are surfaced with the node's own words. */
+async function prepareSendTransaction(network: NetworkConfig, from: Hex, call: SendCall): Promise<Record<string, unknown>> {
+  return prepareTransaction(network, { to: call.to, data: call.data, value: `0x${call.value.toString(16)}` }, from);
+}
+
+function feeFieldsOf(transaction: Record<string, unknown>): { gas: bigint; maxFeePerGas?: bigint; maxPriorityFeePerGas?: bigint; gasPrice?: bigint } {
+  const pick = (key: string): bigint | undefined => typeof transaction[key] === 'bigint' ? transaction[key] as bigint : undefined;
+  return { gas: pick('gas') ?? 0n, maxFeePerGas: pick('maxFeePerGas'), maxPriorityFeePerGas: pick('maxPriorityFeePerGas'), gasPrice: pick('gasPrice') };
+}
+
+async function readAssetBalance(network: NetworkConfig, kind: SendAssetKind, owner: Hex, asset: Hex | undefined, decimals: number, tokenId?: string): Promise<bigint> {
+  if (kind === 'native' || !asset) return BigInt(await rpcRequest<Hex>(network, 'eth_getBalance', [owner, 'latest']));
+  if (kind === 'erc20') {
+    const balance = await readTokenBalance(network, { id: '', networkId: '', address: asset, symbol: '', decimals }, owner);
+    return BigInt(balance.raw);
+  }
+  if (kind === 'erc1155' && tokenId !== undefined) return (await readErc1155Balance(networkRpc(network), asset, owner, BigInt(tokenId))) ?? 0n;
+  return 1n;
+}
+
+async function sendQuote(params: Record<string, unknown>): Promise<SendQuote> {
+  const state = await getState();
+  const status = await keyringStatus();
+  if (!status.address) throw new Error('Create or import an account first');
+  const from = status.address;
+  const network = state.activeNetwork;
+  const resolved = await resolveSend(state, from, params);
+
+  const [nativeBalance, assetBalance, recipientCode] = await Promise.all([
+    rpcRequest<Hex>(network, 'eth_getBalance', [from, 'latest']).then(BigInt),
+    readAssetBalance(network, resolved.draft.kind, from, resolved.draft.asset, resolved.decimals, resolved.draft.tokenId),
+    rpcRequest<Hex>(network, 'eth_getCode', [resolved.draft.to, 'latest']).catch(() => '0x' as Hex),
+  ]);
+
+  // Estimate the real call first. If that fails only because the value does not fit, a
+  // zero-value estimate still yields honest gas and fee numbers, which turn "execution
+  // reverted" into a number the user can act on.
+  let transaction: Record<string, unknown>;
+  try {
+    transaction = await prepareSendTransaction(network, from, resolved.call);
+  } catch (error) {
+    if (resolved.draft.kind !== 'native' || !resolved.amountProvided) throw error;
+    const probe = await prepareSendTransaction(network, from, buildSendCall({ ...resolved.draft, amount: 0n }, from)).catch(() => null);
+    if (!probe) throw error;
+    const probeFees = feeFieldsOf(probe);
+    const ceiling = feeCeiling(probeFees.gas, probeFees.maxFeePerGas, probeFees.gasPrice);
+    const spendable = maxSendableNative(nativeBalance, ceiling);
+    throw new Error(`Not enough ${network.symbol}. The account holds ${formatAmount(nativeBalance, NATIVE_DECIMALS)} and the fee ceiling is ${formatAmount(ceiling, NATIVE_DECIMALS)}, so the most you can send right now is ${formatAmount(spendable, NATIVE_DECIMALS)}. (Node said: ${error instanceof Error ? error.message : String(error)})`);
+  }
+
+  const fees = feeFieldsOf(transaction);
+  const feeWei = feeCeiling(fees.gas, fees.maxFeePerGas, fees.gasPrice);
+  const spendable = resolved.draft.kind === 'native'
+    ? formatAmount(maxSendableNative(nativeBalance, feeWei), NATIVE_DECIMALS)
+    : resolved.draft.kind === 'erc20'
+      ? formatAmount(assetBalance, resolved.decimals)
+      : assetBalance.toString(10);
+
+  const warnings = [...resolved.warnings];
+  if (recipientCode && recipientCode !== '0x') {
+    warnings.push('The recipient is a contract, not a plain account. Make sure it can receive this asset.');
+  }
+  if (resolved.draft.kind === 'native' && resolved.amountBase + feeWei > nativeBalance) {
+    warnings.push(`This spends more than the account holds once the ${formatAmount(feeWei, NATIVE_DECIMALS)} ${network.symbol} fee ceiling is added.`);
+  }
+  if (resolved.draft.kind !== 'native' && resolved.amountBase > assetBalance) {
+    warnings.push('The amount is larger than this account\'s balance of that asset, so the transfer is likely to revert.');
+  }
+  if (resolved.draft.kind !== 'native' && feeWei > nativeBalance) {
+    warnings.push(`The account does not hold enough ${network.symbol} to pay this transaction's fee.`);
+  }
+
+  const hex = (value: bigint): Hex => `0x${value.toString(16)}`;
+  return {
+    kind: resolved.draft.kind,
+    from,
+    to: resolved.draft.to,
+    ...(resolved.draft.asset ? { asset: resolved.draft.asset } : {}),
+    symbol: resolved.symbol,
+    decimals: resolved.decimals,
+    amount: resolved.amountText,
+    ...(resolved.draft.tokenId === undefined ? {} : { tokenId: resolved.draft.tokenId }),
+    call: { to: resolved.call.to, data: resolved.call.data, value: hex(resolved.call.value), summary: resolved.call.summary },
+    gas: hex(fees.gas),
+    ...(fees.maxFeePerGas === undefined ? {} : { maxFeePerGas: hex(fees.maxFeePerGas) }),
+    ...(fees.maxPriorityFeePerGas === undefined ? {} : { maxPriorityFeePerGas: hex(fees.maxPriorityFeePerGas) }),
+    ...(fees.gasPrice === undefined ? {} : { gasPrice: hex(fees.gasPrice) }),
+    feeWei: hex(feeWei),
+    assetBalance: hex(assetBalance),
+    nativeBalance: hex(nativeBalance),
+    spendable,
+    networkName: network.name,
+    chainId: network.chainId,
+    rpcUrl: network.rpcUrl,
+    nativeSymbol: network.symbol,
+    warnings,
+    recipientIsContract: Boolean(recipientCode) && recipientCode !== '0x',
+  };
+}
+
+/**
+ * Sign and broadcast. The record is written with its hash *before* the receipt is waited on:
+ * the wait is a `setTimeout` loop that an MV3 eviction can kill, and a hash that only ever
+ * existed in worker memory is exactly the silent hang this has to avoid.
+ */
+async function sendSubmit(params: Record<string, unknown>): Promise<SendRecord> {
+  const state = await getState();
+  const status = await keyringStatus();
+  if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Unlock the wallet to send');
+  if (activeSend) throw new Error('A send is already being signed - wait for it to broadcast');
+  const from = status.address;
+  const network = state.activeNetwork;
+  const resolved = await resolveSend(state, from, params);
+  if (resolved.draft.kind !== 'erc721' && !resolved.amountProvided) throw new Error('Enter an amount');
+
+  activeSend = true;
+  const now = Date.now();
+  const record: SendRecord = {
+    id: crypto.randomUUID(),
+    chainId: network.chainId,
+    rpcUrl: network.rpcUrl,
+    from,
+    to: resolved.draft.to,
+    kind: resolved.draft.kind,
+    ...(resolved.draft.asset ? { asset: resolved.draft.asset } : {}),
+    symbol: resolved.symbol,
+    amount: resolved.amountText,
+    ...(resolved.draft.tokenId === undefined ? {} : { tokenId: resolved.draft.tokenId }),
+    status: 'signing',
+    createdAt: now,
+    updatedAt: now,
+  };
+  await writeSendRecords([...(await readSendRecords()), record]);
+
+  try {
+    const transaction = await prepareSendTransaction(network, from, resolved.call);
+    const { raw } = await keyring<{ raw: Hex }>('SIGN_TRANSACTION', { address: from, transaction: serializeTransaction(transaction) });
+    const hash = await rpcRequest<Hex>(network, 'eth_sendRawTransaction', [raw]);
+    const broadcast = await patchSendRecord(record.id, (current) => ({ ...current, status: 'pending', hash }));
+    void watchSend(record.id, network, hash);
+    return broadcast ?? { ...record, status: 'pending', hash };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return (await patchSendRecord(record.id, (current) => ({ ...current, status: 'failed', error: message }))) ?? { ...record, status: 'failed', error: message };
+  } finally {
+    activeSend = false;
+  }
+}
+
+/** Best-effort receipt watch. Resumable: the hash is already durable in storage. */
+async function watchSend(id: string, network: NetworkConfig, hash: Hex): Promise<void> {
+  if (sendWatchers.has(id)) return;
+  sendWatchers.add(id);
+  try {
+    const deadline = Date.now() + SEND_RECEIPT_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const receipt = await rpcRequest<{ status?: Hex; blockNumber?: Hex; gasUsed?: Hex } | null>(network, 'eth_getTransactionReceipt', [hash]).catch(() => null);
+      if (receipt) {
+        const reverted = receipt.status !== undefined && BigInt(receipt.status) === 0n;
+        await patchSendRecord(id, (current) => ({
+          ...current,
+          status: reverted ? 'failed' : 'confirmed',
+          ...(reverted ? { error: 'The transaction reverted on chain. The fee was still spent.' } : {}),
+          ...(receipt.blockNumber ? { blockNumber: Number(BigInt(receipt.blockNumber)) } : {}),
+          ...(receipt.gasUsed ? { gasUsed: receipt.gasUsed } : {}),
+        }));
+        return;
+      }
+      // Heartbeat, so a stalled watcher is distinguishable from an evicted one.
+      await patchSendRecord(id, (current) => current);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+  } finally {
+    sendWatchers.delete(id);
+  }
+}
+
+/**
+ * Storage-only, except for one recovery case: a record still marked pending with no live
+ * watcher and a stale heartbeat means the worker was evicted mid-wait, so the watch is
+ * restarted from the stored hash. That is what makes a send converge instead of hanging.
+ */
+async function sendState() {
+  const state = await getState();
+  const status = await keyringStatus();
+  const records = (await readSendRecords()).filter((record) =>
+    record.chainId === state.activeNetwork.chainId
+    && record.rpcUrl === state.activeNetwork.rpcUrl
+    && (!status.address || record.from.toLowerCase() === status.address.toLowerCase()));
+  for (const record of records) {
+    if (record.status !== 'pending' || !record.hash) continue;
+    if (sendWatchers.has(record.id) || Date.now() - record.updatedAt < SEND_STALE_MS) continue;
+    void watchSend(record.id, state.activeNetwork, record.hash);
+  }
+  return {
+    records,
+    busy: activeSend || records.some((record) => record.status === 'signing' || record.status === 'pending'),
+    explorer: state.activeNetwork.explorer,
+  };
+}
+
 async function handleProvider(method: string, params: unknown[], origin: string, tabId?: number): Promise<unknown> {
   const state = await getState();
   const status = await keyringStatus();
@@ -881,6 +1200,13 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
     case 'APPROVALS_REVOKE': return startApprovalActions(Array.isArray(params.ids) ? params.ids.map(String) : []);
     case 'APPROVALS_EDIT': return startApprovalActions([String(params.id)], String(params.amount ?? ''));
     case 'APPROVALS_REFRESH': return refreshApprovalRow(String(params.id));
+
+    // Send. QUOTE prices the exact call (and is where Max comes from); SUBMIT signs and
+    // broadcasts, persisting the hash before it waits for a receipt; STATE is storage-only
+    // apart from restarting a watch the worker lost.
+    case 'SEND_QUOTE': return sendQuote(params);
+    case 'SEND_SUBMIT': return sendSubmit(params);
+    case 'SEND_STATE': return sendState();
 
     case 'PERMISSION_REVOKE': {
       const { permissions } = await getState();

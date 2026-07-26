@@ -1,0 +1,317 @@
+import { encodeFunctionData, formatUnits, getAddress, parseUnits, type Hex } from 'viem';
+
+// United Starship send: build and describe the exact transfer that will be signed.
+//
+// Everything here is pure. The service worker uses it to build calldata and the popup
+// imports the same builders and formatters, so the confirmation card shows the call that
+// actually gets signed rather than a re-description of it (the approvals tab works the same
+// way). Nothing in this file touches the network: gas, nonce and fees come from the user's
+// configured RPC through the service worker.
+//
+// Amounts never go through a float. The user types a decimal string, `parseAmount` turns it
+// into base units with the asset's own decimals, and every balance is carried as a bigint or
+// a decimal string produced by `formatUnits`. `Number()` is used only for display.
+
+export type SendAssetKind = 'native' | 'erc20' | 'erc721' | 'erc1155';
+
+/** What the user is trying to send, before any RPC work. */
+export interface SendDraft {
+  kind: SendAssetKind;
+  to: Hex;
+  /** Contract address for every non-native kind. */
+  asset?: Hex;
+  /** Base units for the fungible kinds; ERC-1155 copies for `erc1155`. */
+  amount?: bigint;
+  tokenId?: string;
+}
+
+/** The literal transaction fields the transfer resolves to. */
+export interface SendCall {
+  to: Hex;
+  data: Hex;
+  value: bigint;
+  /** Human rendering of the call, e.g. `transfer(0x…, 1000000)`. */
+  summary: string;
+}
+
+export interface RecipientCheck {
+  address: Hex;
+  /** Things worth saying out loud before signing. Never blocking - this wallet does what it is told. */
+  warnings: string[];
+}
+
+export const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000' as Hex;
+export const NATIVE_DECIMALS = 18;
+
+// One ABI per standard on purpose: ERC-721 and ERC-1155 both define `safeTransferFrom`, and
+// merging them into a single ABI makes `functionName: 'safeTransferFrom'` ambiguous.
+const erc20Abi = [
+  { type: 'function', name: 'transfer', stateMutability: 'nonpayable', inputs: [{ type: 'address' }, { type: 'uint256' }], outputs: [{ type: 'bool' }] },
+] as const;
+
+const erc721Abi = [
+  { type: 'function', name: 'safeTransferFrom', stateMutability: 'nonpayable', inputs: [{ type: 'address' }, { type: 'address' }, { type: 'uint256' }], outputs: [] },
+] as const;
+
+const erc1155Abi = [
+  { type: 'function', name: 'safeTransferFrom', stateMutability: 'nonpayable', inputs: [{ type: 'address' }, { type: 'address' }, { type: 'uint256' }, { type: 'uint256' }, { type: 'bytes' }], outputs: [] },
+] as const;
+
+const sameAddress = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Parse and checksum-verify an address the user typed or pasted.
+ *
+ * viem's `getAddress` does NOT reject a bad checksum - it silently re-checksums whatever it
+ * is given, so a single mistyped character in a checksummed address would sail through. The
+ * EIP-55 check is therefore done here: a *mixed-case* address carries a checksum and must
+ * match it, while an all-lower or all-upper address carries none and can only be taken at
+ * face value.
+ */
+export function normalizeAddress(input: string, label = 'address'): Hex {
+  const text = input.trim();
+  if (!text) throw new Error(`Enter ${label === 'address' ? 'an address' : `a ${label}`}`);
+  if (/\.(eth|xyz|crypto|nft)$/i.test(text)) {
+    throw new Error('Names are not resolved - the wallet makes no lookups beyond your configured RPC. Paste the 0x address.');
+  }
+  if (!/^0x[0-9a-fA-F]{40}$/.test(text)) throw new Error(`That is not a 20-byte 0x… ${label}`);
+  const body = text.slice(2);
+  const checksummed = getAddress(text) as Hex;
+  const carriesChecksum = body !== body.toLowerCase() && body !== body.toUpperCase();
+  if (carriesChecksum && checksummed !== text) {
+    throw new Error(`That ${label} fails its EIP-55 checksum, so it has a typo. Re-copy it from the source.`);
+  }
+  return checksummed;
+}
+
+/**
+ * Validate a pasted recipient. Malformed input is rejected outright; a zero address or a
+ * self-send is surfaced as a warning, because both are legal transactions the user may
+ * genuinely mean and this wallet does not overrule its user.
+ */
+export function normalizeRecipient(input: string, from?: Hex): RecipientCheck {
+  const address = normalizeAddress(input, 'recipient address');
+  const warnings: string[] = [];
+  if (sameAddress(address, ZERO_ADDRESS)) {
+    warnings.push('This is the zero address. Anything sent there is burned and can never be recovered.');
+  }
+  if (from && sameAddress(address, from)) warnings.push('The recipient is the sending account itself.');
+  return { address, warnings };
+}
+
+/**
+ * A decimal amount string to base units. viem's `parseUnits` silently *rounds* a fraction
+ * longer than the asset's decimals, so over-precise input is rejected here instead: quietly
+ * changing the number someone typed is worse than refusing it.
+ */
+export function parseAmount(input: string, decimals: number): bigint {
+  const text = input.trim();
+  if (!text) throw new Error('Enter an amount');
+  if (!/^\d+(\.\d+)?$/.test(text)) {
+    throw new Error('Enter the amount as a plain number, e.g. 1.5 - no commas, exponents or minus signs');
+  }
+  const fraction = text.split('.')[1] ?? '';
+  if (fraction.length > decimals) {
+    throw new Error(decimals === 0
+      ? 'This asset has no decimals - enter a whole number'
+      : `This asset holds ${decimals} decimal places; that amount has ${fraction.length}`);
+  }
+  return parseUnits(text, decimals);
+}
+
+/** A whole-number count of ERC-1155 copies. */
+export function parseTokenCount(input: string): bigint {
+  const text = input.trim();
+  if (!/^\d+$/.test(text)) throw new Error('Enter a whole number of items');
+  const value = BigInt(text);
+  if (value === 0n) throw new Error('Enter at least one item');
+  return value;
+}
+
+export function parseTokenId(input: string): string {
+  const text = input.trim();
+  if (!/^\d+$/.test(text)) throw new Error('Token IDs are whole numbers');
+  return BigInt(text).toString(10);
+}
+
+export function erc20TransferCall(token: Hex, to: Hex, amount: bigint): SendCall {
+  if (amount < 0n) throw new Error('Amount cannot be negative');
+  return {
+    to: token,
+    data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to, amount] }),
+    value: 0n,
+    summary: `transfer(${to}, ${amount})`,
+  };
+}
+
+export function erc721TransferCall(collection: Hex, from: Hex, to: Hex, tokenId: bigint): SendCall {
+  return {
+    to: collection,
+    data: encodeFunctionData({ abi: erc721Abi, functionName: 'safeTransferFrom', args: [from, to, tokenId] }),
+    value: 0n,
+    summary: `safeTransferFrom(${from}, ${to}, ${tokenId})`,
+  };
+}
+
+export function erc1155TransferCall(collection: Hex, from: Hex, to: Hex, tokenId: bigint, amount: bigint): SendCall {
+  return {
+    to: collection,
+    data: encodeFunctionData({ abi: erc1155Abi, functionName: 'safeTransferFrom', args: [from, to, tokenId, amount, '0x'] }),
+    value: 0n,
+    summary: `safeTransferFrom(${from}, ${to}, ${tokenId}, ${amount}, 0x)`,
+  };
+}
+
+export function nativeTransferCall(to: Hex, amount: bigint): SendCall {
+  if (amount < 0n) throw new Error('Amount cannot be negative');
+  return { to, data: '0x', value: amount, summary: `send ${amount} wei to ${to}` };
+}
+
+/** The single entry point: a draft becomes exactly one call. */
+export function buildSendCall(draft: SendDraft, from: Hex): SendCall {
+  switch (draft.kind) {
+    case 'native':
+      return nativeTransferCall(draft.to, draft.amount ?? 0n);
+    case 'erc20': {
+      if (!draft.asset) throw new Error('Pick a token to send');
+      return erc20TransferCall(draft.asset, draft.to, draft.amount ?? 0n);
+    }
+    case 'erc721': {
+      if (!draft.asset) throw new Error('Pick a collection to send from');
+      if (draft.tokenId === undefined) throw new Error('An NFT transfer needs a token ID');
+      return erc721TransferCall(draft.asset, from, draft.to, BigInt(draft.tokenId));
+    }
+    case 'erc1155': {
+      if (!draft.asset) throw new Error('Pick a collection to send from');
+      if (draft.tokenId === undefined) throw new Error('An NFT transfer needs a token ID');
+      return erc1155TransferCall(draft.asset, from, draft.to, BigInt(draft.tokenId), draft.amount ?? 1n);
+    }
+  }
+}
+
+// --- fees -----------------------------------------------------------------
+
+/**
+ * The fee ceiling for a prepared transaction. EIP-1559 transactions are budgeted at
+ * `maxFeePerGas` (what the sender can actually be charged at most), legacy ones at
+ * `gasPrice`.
+ */
+export interface FeeQuote {
+  gas: string;              // hex quantity
+  maxFeePerGas?: string;
+  maxPriorityFeePerGas?: string;
+  gasPrice?: string;
+  /** gas x per-gas ceiling, in wei, as a hex quantity. */
+  feeWei: string;
+}
+
+export function feeCeiling(gas: bigint, maxFeePerGas?: bigint, gasPrice?: bigint): bigint {
+  const perGas = maxFeePerGas ?? gasPrice ?? 0n;
+  return gas * perGas;
+}
+
+/**
+ * How much native coin can actually leave the account: the balance minus the whole fee
+ * ceiling. Derived from the quote's own gas and fee numbers rather than recomputed, so Max
+ * can never disagree with the transaction that gets built from it.
+ */
+export function maxSendableNative(balance: bigint, feeWei: bigint): bigint {
+  const spendable = balance - feeWei;
+  return spendable > 0n ? spendable : 0n;
+}
+
+/** Fixed-precision rendering that never routes an amount through a float. */
+export function formatAmount(value: bigint, decimals: number): string {
+  return formatUnits(value, decimals);
+}
+
+/** Compact display of a wei figure, e.g. `0.000021 ETH`. */
+export function formatFee(feeWei: bigint, symbol: string): string {
+  const whole = formatUnits(feeWei, NATIVE_DECIMALS);
+  const asNumber = Number(whole);
+  if (!Number.isFinite(asNumber) || asNumber === 0) return `${whole} ${symbol}`;
+  return `${asNumber.toLocaleString(undefined, { maximumFractionDigits: asNumber < 1 ? 8 : 6 })} ${symbol}`;
+}
+
+/**
+ * A priced transfer: the exact call, what the node says it costs, and the balances it will
+ * move against. Built by the service worker, rendered by the popup's review card.
+ */
+export interface SendQuote {
+  kind: SendAssetKind;
+  from: Hex;
+  to: Hex;
+  asset?: Hex;
+  symbol: string;
+  decimals: number;
+  amount: string;
+  tokenId?: string;
+  call: { to: Hex; data: Hex; value: Hex; summary: string };
+  gas: Hex;
+  maxFeePerGas?: Hex;
+  maxPriorityFeePerGas?: Hex;
+  gasPrice?: Hex;
+  feeWei: Hex;
+  /** Balance of the asset being sent, in its own base units. */
+  assetBalance: Hex;
+  nativeBalance: Hex;
+  /**
+   * The largest amount that can be sent, in whole units, derived from THIS quote's gas and
+   * fee numbers. The popup's Max fills straight from here - recomputing it from the balance
+   * would disagree with the transaction actually built and fail on "insufficient funds".
+   */
+  spendable: string;
+  networkName: string;
+  chainId: Hex;
+  rpcUrl: string;
+  nativeSymbol: string;
+  warnings: string[];
+  recipientIsContract: boolean;
+}
+
+// --- persisted send records ----------------------------------------------
+
+/**
+ * One send, from the moment it is signed. Persisted in `chrome.storage.local` so the popup
+ * can be closed and reopened while it mines - and, critically, so the hash is durable before
+ * the receipt wait begins: an MV3 service worker can be evicted mid-wait, and a send whose
+ * hash was only ever held in memory would vanish into a silent hang.
+ */
+export interface SendRecord {
+  id: string;
+  chainId: Hex;
+  rpcUrl: string;
+  from: Hex;
+  to: Hex;
+  kind: SendAssetKind;
+  asset?: Hex;
+  symbol: string;
+  /** Display amount in whole units (or the item count for ERC-1155). */
+  amount: string;
+  tokenId?: string;
+  hash?: Hex;
+  status: 'signing' | 'pending' | 'confirmed' | 'failed';
+  error?: string;
+  blockNumber?: number;
+  gasUsed?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export function sendRecordLabel(record: SendRecord): string {
+  if (record.kind === 'erc721') return `${record.symbol} #${record.tokenId}`;
+  if (record.kind === 'erc1155') return `${record.amount} × ${record.symbol} #${record.tokenId}`;
+  return `${record.amount} ${record.symbol}`;
+}
+
+/** `https://explorer/tx/0x…`, only when the network actually declares an explorer. */
+export function explorerTxUrl(explorer: string | undefined, hash: Hex): string | undefined {
+  if (!explorer) return undefined;
+  try {
+    const base = new URL(explorer);
+    if (base.protocol !== 'http:' && base.protocol !== 'https:') return undefined;
+    return `${base.href.replace(/\/$/, '')}/tx/${hash}`;
+  } catch {
+    return undefined;
+  }
+}
