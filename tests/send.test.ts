@@ -10,6 +10,7 @@ import {
   feeCeiling,
   formatAmount,
   formatFee,
+  formatGasPrice,
   maxSendableNative,
   nativeTransferCall,
   normalizeAddress,
@@ -196,6 +197,19 @@ describe('fees and Max', () => {
     expect(formatAmount(300000000000000004n, 18)).toBe('0.300000000000000004');
     expect(formatAmount(1_234_567_891n, 6)).toBe('1234.567891');
     expect(formatFee(63_000_000_000_000n, 'ETH')).toBe('0.000063 ETH');
+  });
+
+  it('shows a per-gas price in gwei, where it is actually legible', () => {
+    // In whole coin units a 1.6 gwei tip renders as 0.0000000016 and rounds away to "0",
+    // which is how a real fee estimate ends up reading as free.
+    expect(formatFee(1_600_000_000n, 'ETH')).toBe('0 ETH');
+    expect(formatGasPrice(1_600_000_000n)).toBe('1.6 gwei');
+    expect(formatGasPrice(30_000_000_000n)).toBe('30 gwei');
+    expect(formatGasPrice(100_000_000n)).toBe('0.1 gwei');
+    expect(formatGasPrice(0n)).toBe('0 gwei');
+    // A sub-milli-gwei price is below anything a chain charges, and reads as 0 - which is
+    // honest at that magnitude, unlike a real 1.6 gwei tip disappearing.
+    expect(formatGasPrice(1n)).toBe('0 gwei');
   });
 });
 

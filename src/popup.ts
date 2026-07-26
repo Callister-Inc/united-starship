@@ -2,7 +2,7 @@ import type { AccountMeta, NetworkConfig, SitePermission, TokenConfig } from './
 import { shortAddress } from './shared';
 import { NETWORK_CATALOG, TOKEN_CATALOG, catalogTokensForChain, type CatalogNetwork } from './catalog';
 import { formatAllowance, formatExpiry, kindLabel, revokeCall, type ApprovalRow, type ApprovalScanRecord, type ApprovalTxState } from './approvals';
-import { explorerTxUrl, formatFee, sendRecordLabel, type SendAssetKind, type SendQuote, type SendRecord } from './send';
+import { explorerTxUrl, formatFee, formatGasPrice, sendRecordLabel, type SendAssetKind, type SendQuote, type SendRecord } from './send';
 import type { NftItem, NftScanRecord } from './nfts';
 
 type Hex = `0x${string}`;
@@ -451,7 +451,7 @@ function sendReviewHtml(form: SendForm): string {
         ${quote.asset ? kv('Contract', quote.asset, true) : ''}
         ${kv('Network', `${quote.networkName} · chain ${quote.chainId}`)}
         ${kv('RPC', quote.rpcUrl, true)}
-        ${kv('Gas', `${BigInt(quote.gas).toString(10)} @ ${formatFee(BigInt(perGas), quote.nativeSymbol)}/gas`)}
+        ${kv('Gas', `${BigInt(quote.gas).toLocaleString()} @ ${formatGasPrice(BigInt(perGas))}`)}
         ${kv('Fee ceiling', feeText)}
         ${kv(quote.kind === 'native' ? 'Total debit' : 'Costs', formatFee(total, quote.nativeSymbol))}
       </div>

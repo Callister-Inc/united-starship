@@ -225,6 +225,17 @@ export function formatAmount(value: bigint, decimals: number): string {
   return formatUnits(value, decimals);
 }
 
+/**
+ * A per-gas price, in gwei. A gas price rendered in whole coin units collapses to `0` - a
+ * 1.6 gwei tip is 0.0000000016 ETH - so the conventional unit is the only readable one.
+ */
+export function formatGasPrice(wei: bigint): string {
+  const gwei = formatUnits(wei, 9);
+  const asNumber = Number(gwei);
+  if (!Number.isFinite(asNumber)) return `${gwei} gwei`;
+  return `${asNumber.toLocaleString(undefined, { maximumFractionDigits: asNumber < 1 ? 6 : 3 })} gwei`;
+}
+
 /** Compact display of a wei figure, e.g. `0.000021 ETH`. */
 export function formatFee(feeWei: bigint, symbol: string): string {
   const whole = formatUnits(feeWei, NATIVE_DECIMALS);

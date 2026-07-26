@@ -1,6 +1,6 @@
 import type { PendingApproval, TransactionPreview } from './shared';
 import { shortAddress } from './shared';
-import { formatFee, NATIVE_DECIMALS } from './send';
+import { formatFee, formatGasPrice } from './send';
 import { decodeCalldata, viewSignedMessage, viewTypedData, type DecodedCall, type TypedField } from './decode';
 
 // The dapp-facing review screen. Its job is to let someone answer three questions before
@@ -117,7 +117,7 @@ function transactionHtml(pending: PendingApproval): string {
       ${isDeploy ? kv('To', 'a new contract (deployment)') : kv('To', preview.to!, true)}
       ${preview.asset?.symbol ? kv('Contract', `${preview.asset.name ?? preview.asset.symbol}${preview.asset.decimals === undefined ? '' : ` · ${preview.asset.decimals} decimals`}`) : ''}
       ${kv('Value', `${formatFee(value, preview.nativeSymbol)}${value === 0n ? ' (no native coin moves)' : ''}`)}
-      ${preview.gas ? kv('Gas', `${BigInt(preview.gas).toLocaleString()}${perGas ? ` @ ${formatFee(BigInt(perGas), preview.nativeSymbol)}/gas` : ''}`) : ''}
+      ${preview.gas ? kv('Gas', `${BigInt(preview.gas).toLocaleString()}${perGas ? ` @ ${formatGasPrice(BigInt(perGas))}` : ''}`) : ''}
       ${fee === undefined ? '' : kv('Fee ceiling', formatFee(fee, preview.nativeSymbol))}
       ${fee === undefined || value === 0n ? '' : kv('Total debit', formatFee(value + fee, preview.nativeSymbol))}
       ${preview.nonce === undefined ? '' : kv('Nonce', String(preview.nonce))}
