@@ -1008,6 +1008,12 @@ async function resolveSend(state: Awaited<ReturnType<typeof getState>>, from: He
   };
 }
 
+/** One wording for "you cannot afford this", wherever it is detected. */
+function insufficientNativeMessage(symbol: string, balance: bigint, feeWei: bigint, nodeSaid?: string): string {
+  const spendable = maxSendableNative(balance, feeWei);
+  return `Not enough ${symbol}. The account holds ${formatAmount(balance, NATIVE_DECIMALS)} and the fee ceiling is ${formatAmount(feeWei, NATIVE_DECIMALS)}, so the most you can send right now is ${formatAmount(spendable, NATIVE_DECIMALS)}.${nodeSaid ? ` (Node said: ${nodeSaid})` : ''}`;
+}
+
 /** Ask the node what this call costs. Estimation failures are surfaced with the node's own words. */
 async function prepareSendTransaction(network: NetworkConfig, from: Hex, call: SendCall): Promise<Record<string, unknown>> {
   return prepareTransaction(network, { to: call.to, data: call.data, value: `0x${call.value.toString(16)}` }, from);
@@ -1054,8 +1060,7 @@ async function sendQuote(params: Record<string, unknown>): Promise<SendQuote> {
     if (!probe) throw error;
     const probeFees = feeFieldsOf(probe);
     const ceiling = feeCeiling(probeFees.gas, probeFees.maxFeePerGas, probeFees.gasPrice);
-    const spendable = maxSendableNative(nativeBalance, ceiling);
-    throw new Error(`Not enough ${network.symbol}. The account holds ${formatAmount(nativeBalance, NATIVE_DECIMALS)} and the fee ceiling is ${formatAmount(ceiling, NATIVE_DECIMALS)}, so the most you can send right now is ${formatAmount(spendable, NATIVE_DECIMALS)}. (Node said: ${error instanceof Error ? error.message : String(error)})`);
+    throw new Error(insufficientNativeMessage(network.symbol, nativeBalance, ceiling, error instanceof Error ? error.message : String(error)));
   }
 
   const fees = feeFieldsOf(transaction);
@@ -1066,18 +1071,24 @@ async function sendQuote(params: Record<string, unknown>): Promise<SendQuote> {
       ? formatAmount(assetBalance, resolved.decimals)
       : assetBalance.toString(10);
 
+  // Affordability is arithmetic against balances just read from chain, not a judgement about
+  // the transfer, so it is refused here rather than warned about. Some nodes (anvil among
+  // them) do not enforce the balance in eth_estimateGas, so an unaffordable send would
+  // otherwise sail through the estimate and only fail at broadcast.
+  if (resolved.draft.kind === 'native' && resolved.amountBase + feeWei > nativeBalance) {
+    throw new Error(insufficientNativeMessage(network.symbol, nativeBalance, feeWei));
+  }
+  if (resolved.draft.kind !== 'native' && resolved.amountBase > assetBalance) {
+    const held = resolved.draft.kind === 'erc20' ? formatAmount(assetBalance, resolved.decimals) : assetBalance.toString(10);
+    throw new Error(`Not enough ${resolved.symbol}. This account holds ${held}, and the transfer would move ${resolved.amountText}.`);
+  }
+  if (resolved.draft.kind !== 'native' && feeWei > nativeBalance) {
+    throw new Error(`This account does not hold enough ${network.symbol} to pay the fee: the ceiling is ${formatAmount(feeWei, NATIVE_DECIMALS)} ${network.symbol} and the balance is ${formatAmount(nativeBalance, NATIVE_DECIMALS)}.`);
+  }
+
   const warnings = [...resolved.warnings];
   if (recipientCode && recipientCode !== '0x') {
     warnings.push('The recipient is a contract, not a plain account. Make sure it can receive this asset.');
-  }
-  if (resolved.draft.kind === 'native' && resolved.amountBase + feeWei > nativeBalance) {
-    warnings.push(`This spends more than the account holds once the ${formatAmount(feeWei, NATIVE_DECIMALS)} ${network.symbol} fee ceiling is added.`);
-  }
-  if (resolved.draft.kind !== 'native' && resolved.amountBase > assetBalance) {
-    warnings.push('The amount is larger than this account\'s balance of that asset, so the transfer is likely to revert.');
-  }
-  if (resolved.draft.kind !== 'native' && feeWei > nativeBalance) {
-    warnings.push(`The account does not hold enough ${network.symbol} to pay this transaction's fee.`);
   }
 
   const hex = (value: bigint): Hex => `0x${value.toString(16)}`;
