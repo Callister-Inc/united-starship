@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "author": "Callister Inc",
-  "description": "United Starship - a guardrail-free Ethereum dev wallet for local forks and test keys.",
+  "description": "United Starship - a powerful, full-control Ethereum wallet: any network, any RPC, any token.",
   "type": "module",
   "scripts": {
     "clean": "node scripts/clean.mjs",

@@ -135,7 +135,7 @@ function feedbackHtml(): string {
 function welcomeView(): string {
   return `
     ${wordmark()}
-    <p class="muted center" style="max-width:300px;margin:2px auto 4px">A full HD wallet - seed phrase, multiple accounts, import by seed or key - built guardrail-free for local and forked chains.</p>
+    <p class="muted center" style="max-width:300px;margin:2px auto 4px">A full HD wallet - seed phrase, multiple accounts, import by seed or key - with full control over every network, RPC and token.</p>
     <div class="stack" style="margin-top:14px">
       <button id="go-create">Create a new wallet</button>
       <button id="go-import" class="secondary">Import an existing wallet</button>
@@ -154,7 +154,7 @@ function lockedView(current: UiState): string {
       <button>Unlock</button>
     </form>
     <button id="reset-wallet" class="danger" style="margin-top:10px">Reset wallet</button>
-    <p class="muted dim center" style="margin-top:8px">Reset erases the encrypted vault on this device. There is no passphrase recovery - only do this with test keys.</p>`;
+    <p class="muted dim center" style="margin-top:8px">Reset erases the encrypted vault on this device. There is no passphrase recovery, and no way back in without your Secret Recovery Phrase.</p>`;
 }
 
 // --- create-wallet flow --------------------------------------------------
@@ -214,7 +214,7 @@ function importView(current: UiState): string {
       ${wordmark()}
       <h1 class="center" style="margin-top:8px">Import an account</h1>
       <form id="import-key-form" class="stack card">
-        <label>Private key<input name="privateKey" type="password" autocomplete="off" required placeholder="0x… (an Anvil/Foundry test key)" /></label>
+        <label>Private key<input name="privateKey" type="password" autocomplete="off" required placeholder="0x… private key" /></label>
         <button>Import account</button>
       </form>
       <p class="muted dim center">Adds a single standalone account to your unlocked wallet, MetaMask-style.</p>
@@ -237,11 +237,11 @@ function importView(current: UiState): string {
       </form>
       <p class="muted dim center">Restores your HD accounts. The phrase is validated (BIP-39 checksum) before anything is saved.</p>` : `
       <form id="import-key-form" class="stack card">
-        <label>Private key<input name="privateKey" type="password" autocomplete="off" required placeholder="0x… (an Anvil/Foundry test key)" /></label>
+        <label>Private key<input name="privateKey" type="password" autocomplete="off" required placeholder="0x… private key" /></label>
         <label>Passphrase <span class="dim">min 8 characters</span><input name="passphrase" type="password" minlength="8" required autocomplete="new-password" placeholder="Encrypts the wallet on this device" /></label>
         <button>Import account</button>
       </form>
-      <p class="muted dim center">Imports a single standalone account, MetaMask-style. The Anvil/Foundry test-key path.</p>`}
+      <p class="muted dim center">Imports a single standalone account alongside your HD accounts, MetaMask-style.</p>`}
     <button id="import-back" class="secondary" style="margin-top:10px">Back</button>`;
 }
 

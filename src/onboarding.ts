@@ -24,7 +24,7 @@ const heroHtml = `
 const headHtml = `
   <div class="ob-head">
     <div class="wm"><span>U</span>nited Starship</div>
-    <div class="tag">A full HD wallet for local and forked-chain testing - guardrail-free, test keys only.</div>
+    <div class="tag">A full HD wallet that does what you tell it - any network, any RPC, any token.</div>
   </div>`;
 
 const featsHtml = `
@@ -41,7 +41,7 @@ function startCard(): string {
       <p class="muted" style="margin:0 0 6px">Open <b>United Starship</b> from your browser toolbar, then:</p>
       <ul class="ob-steps">
         <li><b>Create a new wallet</b> - generate a 12- or 24-word Secret Recovery Phrase, back it up, and confirm.</li>
-        <li><b>Import an existing wallet</b> - restore from a Secret Recovery Phrase, or import a single account by private key (the Anvil/Foundry test-key path).</li>
+        <li><b>Import an existing wallet</b> - restore from a Secret Recovery Phrase, or import a single account by private key.</li>
       </ul>
       <p class="muted dim" style="margin:12px 0 0">Your phrase and keys are encrypted locally (PBKDF2, 310k rounds) and the decrypted material lives only in an offscreen document's memory. Nothing is ever transmitted.</p>
     </div>`;

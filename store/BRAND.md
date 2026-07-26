@@ -1,7 +1,7 @@
 # United Starship - brand & logo rationale
 
 **Product name:** United Starship (short form **USS**). **Publisher:** Callister Inc.
-The product shipped previously as “UnSafe Wallet”. That name did safety work by itself; this one does not, which is why the hazard signage in both the identity and the UI has to carry the whole warning now (see [Hazard signage](#hazard-signage)).
+The product shipped previously as “UnSafe Wallet”, positioned as a test-only tool. It is now positioned on what it actually is: a powerful, full-control wallet. The one caution it carries is practical rather than alarming (see [The caution line](#the-caution-line)).
 
 ## Concept: the courier
 
@@ -9,7 +9,7 @@ The mark is an **original exploration starship** - internally, "the courier": a 
 
 - **A ship, because the job is exploration.** You fly this wallet into chains you run yourself - a local node, a fork of mainnet, somebody's staging chain - look around, break things, and come back. The name is a ship registry prefix and the mark is the ship it names.
 - **Flat, wide, and hard-edged, not sleek-organic.** The hull is faceted white/light-grey panelling with visible panel lines: a working craft, a dropship, not a luxury liner. Same posture as the product - a workshop instrument, not a consumer app.
-- **The amber is the dangerous end.** The one accent colour appears where a ship's energy is: the cockpit glass, the wingtip nav lights, and the exhaust plumes. It is the same hazard amber as the permanent "DEV WALLET - TEST KEYS ONLY" banner, so the caution colour is designed into the identity rather than bolted onto the UI.
+- **The amber is where the power is.** The one accent colour appears where a ship's energy is: the cockpit glass, the wingtip nav lights, and the exhaust plumes. The same amber carries every primary action in the UI, so the accent means "this is the live end" in both the mark and the product.
 
 The static emblem and the animated 3D mascot are **the same ship**, drawn from the same outlines: `scripts/make-logo.mjs` rasterises it top-down onto a 32x32 pixel grid (crisp at 128px, still legible at 16px), and `src/mascot.ts` builds it as faceted low-poly plates ([docs/3d-mascot.md](../docs/3d-mascot.md)). One identity, two media.
 
@@ -17,13 +17,18 @@ The static emblem and the animated 3D mascot are **the same ship**, drawn from t
 
 The ship is drawn from scratch for this project, from a written brief about proportion and stance: flat broad delta, upswept wingtips, twin canted fins, panelled faceting. It is **deliberately not** the silhouette of any existing franchise ship - in particular there is no disc saucer with two outboard nacelles on pylons, no franchise insignia, and no Starfleet-style delta or any other badge. The mark carries no insignia at all. Reference images of the general "sleek exploration ship" idea were used for proportion and stance only; no existing ship, model, or logo was traced, copied, or evoked closely enough to be recognisable as that ship.
 
-## Hazard signage
+## The caution line
 
-The name no longer warns anyone, so these carry it instead, and none of them is optional:
+United Starship is positioned on capability: it does what it is told. The one thing the product owes the user in return is honesty about what it therefore does *not* do, and that is a single line, permanent and non-dismissible, on every surface:
 
-- The permanent hazard-amber banner on every popup, approval, and onboarding screen: "DEV WALLET - TEST KEYS ONLY. For local and forked chains: never import a key or fund an account that holds real funds."
-- The `⚠ TEST KEYS ONLY` chip in every store lockup (promo tile, marquee). Do not ship a lockup without it.
-- The amber accent itself, kept scarce so it still reads as caution.
+> **Verify the RPC URL and chain ID before you connect or sign.** No network or phishing checks stand in the way.
+
+Tone rules for it, because the temptation runs both ways:
+
+- **Slim and quiet, not an alarm.** Steel on graphite, one hairline rule, an outlined info glyph. It is not hazard amber - amber belongs to primary actions and to the ship's live end. Never restyle it as a warning banner.
+- **Never dismissible, never conditional.** It is present on the popup, the approval window and onboarding, identically, at all times.
+- **Never overclaim in the other direction.** Do not imply the wallet vets endpoints, tokens, or transactions. It does not. Approval screens back the line up by naming the chain ID and RPC URL the request will be sent to.
+- The `VERIFY YOUR RPC + CHAIN ID` chip in the store lockups carries the same line into the artwork; keep it there.
 
 ## Why it is not MetaMask
 
@@ -58,7 +63,7 @@ That single accented letter is the whole wordmark rule: it echoes the ship's one
 - Always written **United Starship** - two words, "Starship" as one word, capitalised, no "Wallet" suffix, never "UNITED STARSHIP" in body copy. **USS** is the accepted short form in running text and in identifiers (`window.ussEthereum`).
 - The publisher is written **Callister Inc** (no comma, no period).
 - Never lock the wordmark up with another wallet's name or mark, and never imply endorsement by one.
-- In store artwork the wordmark always appears with the hazard chip (`⚠ TEST KEYS ONLY`) in the same lockup; the name is calm, so the artwork must not be. Do not ship a lockup without it.
+- In store artwork the wordmark appears with the caution chip (`VERIFY YOUR RPC + CHAIN ID`) in the same lockup - the practical line, carried into the artwork. Keep it there.
 
 ## Typography
 

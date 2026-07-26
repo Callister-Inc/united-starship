@@ -73,7 +73,7 @@ async function ensureOffscreen(): Promise<void> {
     await chrome.offscreen.createDocument({
       url: 'offscreen.html',
       reasons: [chrome.offscreen.Reason.WORKERS],
-      justification: 'Keep decrypted test keys in ephemeral extension memory, outside the service worker.',
+      justification: 'Keep decrypted keys in ephemeral extension memory, outside the service worker.',
     });
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes('single offscreen')) throw error;
@@ -169,9 +169,16 @@ async function savePermission(origin: string, account: Hex, tabId?: number): Pro
   await chrome.storage.local.set({ [STORAGE_KEYS.permissions]: next });
 }
 
-async function requestApproval(input: Omit<PendingApproval, 'id' | 'createdAt'>): Promise<void> {
+async function requestApproval(input: Omit<PendingApproval, 'id' | 'createdAt' | 'network'>): Promise<void> {
   const id = crypto.randomUUID();
-  const pending: PendingApproval = { ...input, id, createdAt: Date.now() };
+  const { activeNetwork } = await getState();
+  const pending: PendingApproval = {
+    ...input,
+    id,
+    createdAt: Date.now(),
+    // Stamp the chain the request will actually hit, so the approval screen can show it.
+    network: { name: activeNetwork.name, chainId: activeNetwork.chainId, rpcUrl: activeNetwork.rpcUrl },
+  };
   const current = await chrome.storage.local.get(STORAGE_KEYS.pending) as { pendingApprovals?: PendingApproval[] };
   const pendingApprovals = [...(current.pendingApprovals ?? []).filter((item) => Date.now() - item.createdAt < 10 * 60_000), pending];
   await chrome.storage.local.set({ [STORAGE_KEYS.pending]: pendingApprovals });
@@ -768,7 +775,7 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
     case 'WALLET_IMPORT_KEY': {
       const status = await keyringStatus();
       // With an unlocked wallet, add a standalone account; with no wallet yet, this is the
-      // key-only path (the kept Anvil/Foundry test-key import) that seals a fresh vault.
+      // key-only path (import by private key alone) that seals a fresh vault.
       const result = status.exists
         ? await keyring<KeyringResult>('ACCOUNT_IMPORT_KEY', { privateKey: params.privateKey })
         : await keyring<KeyringResult>('VAULT_CREATE_FROM_KEY', { privateKey: params.privateKey, passphrase: params.passphrase });

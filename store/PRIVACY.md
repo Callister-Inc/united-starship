@@ -6,9 +6,8 @@ Last updated: (set at publish)
 
 The authoritative hosted copy of this policy is served at https://callister-inc.github.io/mjolnir/privacy.html
 
-United Starship is an open-source Manifest V3 Chrome extension published by Callister Inc: a developer wallet for testing against local and forked EVM chains.
-United Starship is a developer/test wallet - test keys only, and never a key or account that holds real funds.
-Its guiding principle for privacy is simple: everything it stores stays on your own device, and the only thing it sends over the network is a JSON-RPC request to the endpoint you configure yourself.
+United Starship is an open-source Manifest V3 Chrome extension published by Callister Inc: a full-control Ethereum wallet that connects to the EVM networks and JSON-RPC endpoints you configure.
+Its guiding principle for privacy is simple: everything it stores stays on your own device, and the only thing it sends over the network is a JSON-RPC request to the endpoint you configure yourself. Because that endpoint is your choice, it is worth verifying the RPC URL and chain ID before you connect or sign - the wallet applies no network or phishing checks of its own, and it does not pretend otherwise.
 
 ## Summary
 
