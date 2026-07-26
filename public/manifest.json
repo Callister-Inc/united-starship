@@ -3,7 +3,7 @@
   "name": "United Starship",
   "version": "0.1.0",
   "author": "Callister Inc",
-  "description": "A powerful, full-control Ethereum wallet: HD multi-account, any network, any token, your RPC passed through verbatim.",
+  "description": "A powerful, full-control EVM wallet: HD multi-account, any network, any token, your RPC passed through verbatim.",
   "minimum_chrome_version": "109",
   "permissions": ["storage", "offscreen"],
   "host_permissions": ["<all_urls>"],
@@ -11,7 +11,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "United Starship - a powerful Ethereum wallet",
+    "default_title": "United Starship - a powerful EVM wallet",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",
