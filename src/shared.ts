@@ -63,6 +63,7 @@ export const STORAGE_KEYS = {
   accounts: 'accounts',
   activeAccountId: 'activeAccountId',
   pending: 'pendingApprovals',
+  approvals: 'approvalScans',
 } as const;
 
 export function normalizeChainId(value: unknown): Hex {

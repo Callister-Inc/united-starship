@@ -32,6 +32,7 @@ This is a developer tool, not a consumer wallet, and not a MetaMask replacement.
 - Reads native balances (eth_getBalance) and ERC-20 balances (balanceOf) only from your active configured RPC, even when the chain ID is 0x1. There is no hosted balance or price API.
 - Signs transactions (EIP-1559 and legacy) and messages (personal_sign, eth_signTypedData_v4) against whatever chain you have selected.
 - Requires an explicit in-extension approval for every connection, network change, token add, transaction, and message, and lets you revoke connected sites from the popup.
+- Inspects and revokes token approvals from an Approvals tab: it finds every ERC-20 allowance, ERC-721/ERC-1155 setApprovalForAll operator, single-item ERC-721 approval, and Permit2 allowance the active account has granted, flags unlimited ones, and revokes them individually or in a batch (or sets an ERC-20/Permit2 allowance to an exact amount). Discovery is a chunked eth_getLogs sweep of your own configured RPC - not a hosted indexer - so it works on a local chain or a private fork, and every allowance shown is re-read from chain. This is a developer inspector, not a security product: it consults no exploit, phishing, or scam database and makes no judgement about whether a spender is safe.
 
 ### Why UnSafe Wallet (and why it's distinct from MetaMask)
 
@@ -52,6 +53,7 @@ By default it only claims window.ethereum when no other provider is present, so 
 
 - No analytics, no telemetry, no tracking.
 - No price, portfolio, token-list, phishing, scam-scoring, or simulation service.
+- No approval risk scoring, exploit database, or hosted approval indexer. The approvals inspector only reports what your own RPC returns.
 - No hosted wallet API and no external detection service. Approval screens state this literally: "UnSafe warns but does not simulate, block, score, or send this request to any external detection service."
 - No hardware wallet, no cloud sync, and no developer-run cloud recovery service (your own Secret Recovery Phrase restores the wallet).
 
@@ -67,13 +69,14 @@ Public account metadata (account names and addresses, and which account is activ
 
 The only runtime network egress is JSON-RPC POST requests to the RPC URL(s) you configure.
 Nothing is sent to any developer-controlled server.
+That includes the approvals inspector: approval discovery is eth_getLogs plus follow-up eth_call reads against your own endpoint, with no indexer or third-party API involved.
 
 Open source (MIT): https://github.com/DarkArtistry/unsafe-wallet
 
 ## Single-purpose statement
 
 UnSafe Wallet has a single purpose: it is a developer wallet for testing against local and forked EVM chains through user-configured JSON-RPC endpoints.
-Everything it does serves that purpose: it exposes a standard EIP-1193 / EIP-6963 provider to dapps you connect, forwards RPC calls (including developer cheat methods) verbatim to the endpoint you configure, lets you add arbitrary test networks and tokens, and signs transactions and messages with the test keys you create or import.
+Everything it does serves that purpose: it exposes a standard EIP-1193 / EIP-6963 provider to dapps you connect, forwards RPC calls (including developer cheat methods) verbatim to the endpoint you configure, lets you add arbitrary test networks and tokens, inspects and revokes the token approvals the account has granted on that endpoint, and signs transactions and messages with the test keys you create or import.
 It is not a consumer wallet and is intended to hold only disposable test keys.
 
 ## Permission justifications

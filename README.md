@@ -18,6 +18,7 @@ What sets it apart from MetaMask is not a shorter feature list but the deliberat
 - **Verbatim configured-RPC passthrough**, cheat methods included (`anvil_*`, `hardhat_*`, `tenderly_*`, `evm_*`).
 - **Add any network and any token** - any chain ID (duplicates allowed, no reserved mainnet), any HTTP(S) RPC host, any ERC-20 address. No allowlist, no blocklist.
 - **Sign against any chain** you select, with balances read straight from your RPC (no hosted balance/price API, even on chain 1).
+- **Token approvals inspection and revocation that works on a local chain or a fork**, because discovery is a chunked `eth_getLogs` sweep of your own RPC rather than a hosted indexer (see below).
 
 The trade-off is stated plainly and permanently: a prominent hazard-amber banner reading **"UnSafe - test keys only. Never fund this wallet."** is shown on every popup and approval screen, because removing the guardrails is only safe when the key is worthless.
 
@@ -39,6 +40,7 @@ By default it only claims `window.ethereum` when no other provider is present, s
 - All mnemonic generation, derivation, and signing use the audited viem library (which wraps `@scure/bip39` and `@scure/bip32`); the seed plus any imported private keys live in one AES-256-GCM vault (PBKDF2-SHA-256, 310,000 iterations), and the decrypted secrets exist only in offscreen-document memory, never in the service worker.
 - EIP-1559 and legacy transaction signing with overridable fields, RPC-fetched nonce/gas/fees, `personal_sign`, and `eth_signTypedData_v4`.
 - Explicit dapp approvals for connection, networks, tokens, transactions, and messages; connected-site revocation in the popup.
+- Token approvals inspection and revocation from an **Approvals** tab: discover every ERC-20 allowance, ERC-721/ERC-1155 `ApprovalForAll` operator, single-item ERC-721 approval, and Permit2 allowance the active account has granted, then revoke individually or in a batch, or set an ERC-20/Permit2 allowance to an exact amount.
 - No price, portfolio, token-list, phishing, simulation, analytics, telemetry, or hosted wallet API calls. The only runtime network egress is to user-configured RPC URLs.
 
 ## Architecture
@@ -120,6 +122,37 @@ await unsafe.request({
 });
 ```
 
+## Token approvals: a developer inspector for local chains and forks
+
+The **Approvals** tab (next to Tokens and Sites) lists every token approval the active account has granted on the active network, and revokes them.
+
+It is deliberately built the way a fork demands.
+Public approval dashboards work by querying hosted indexers, and no indexer exists for your `anvil` instance or your private mainnet fork - so discovery here is a **chunked `eth_getLogs` sweep of the RPC you configured**, and nothing else.
+There is no third-party API, no hosted indexer, and no remote asset in the path; the only egress remains JSON-RPC to your own endpoint.
+
+- **Discovery.** One log filter per block range, matched on your account in `topic1`, covering ERC-20 `Approval`, ERC-721/ERC-1155 `ApprovalForAll`, single-item ERC-721 `Approval`, and Permit2's `Approval`/`Permit`. ERC-20 and ERC-721 `Approval` share one topic0 and are separated by their topic count.
+- **Live truth, not log history.** Every candidate found in the logs is then re-read on chain - `allowance`, `isApprovedForAll`, `getApproved` + `ownerOf`, Permit2 `allowance` - so the number shown is the current one, and an approval that has since been revoked (or expired, or whose NFT you no longer hold) never appears.
+- **Fork-friendly scanning.** The default range starts at the node's fork point when it reports one (`anvil_nodeInfo` / `hardhat_metadata`); otherwise it is a bounded lookback, and the range is selectable up to the whole chain. Ranges are chunked (20,000 blocks by default) and the chunk shrinks automatically when an RPC refuses a range or result count. The sweep runs in the service worker with visible progress and a cancel, so closing the popup does not kill it.
+- **Risk flags, stated as facts.** `UNLIMITED` for `2^256-1`-class values (and Permit2's `2^160-1`), `≥ supply` when an allowance is at or above the token's current `totalSupply`, `no code` when the spender is not a contract on this chain, and the blanket scope of an `ApprovalForAll`. Riskiest first.
+- **Spender labels are never guessed.** A spender is labelled only if it is one of a handful of canonical, checksum-verified addresses (Permit2, Uniswap V2 Router 02, Uniswap V3 SwapRouter, 0x Exchange Proxy) or a bundled catalog token; anything else shows its raw address.
+- **Revocation.** `approve(spender, 0)`, `setApprovalForAll(operator, false)`, `approve(0x0, tokenId)`, or `Permit2.approve(token, spender, 0, 0)` - signed by the active account through the same keyring and sent to the same RPC as any other transaction. The exact call and selector are shown before signing. Batch-select revokes sequentially, one transaction per approval (there is no batching contract). ERC-20 and Permit2 allowances can also be set to an exact amount instead of zero. Each row is re-read from chain once its transaction mines.
+
+**This is a developer inspector, not a security product.**
+It consults no exploit, phishing, or scam database, it does not score or simulate anything, and it makes no judgement about whether a spender is safe.
+It shows you what your RPC says you have approved, and it offers no guarantees.
+
+Verify the loop against a chain you control:
+
+```sh
+# grant, from the same test key the wallet holds
+cast send $TOKEN "approve(address,uint256)" $SPENDER $(cast max-uint) --rpc-url $RPC --private-key $KEY
+cast send $NFT   "setApprovalForAll(address,bool)" $OPERATOR true    --rpc-url $RPC --private-key $KEY
+
+# then Approvals -> Scan in the popup, revoke the rows, and confirm on chain
+cast call $TOKEN "allowance(address,address)(uint256)" $OWNER $SPENDER --rpc-url $RPC   # 0
+cast call $NFT "isApprovedForAll(address,address)(bool)" $OWNER $OPERATOR --rpc-url $RPC # false
+```
+
 ### Manual release acceptance checklist
 
 Automated Chrome runners do not reliably load unpacked MV3 extensions, so this browser acceptance check is intentionally manual:
@@ -134,6 +167,7 @@ Automated Chrome runners do not reliably load unpacked MV3 extensions, so this b
 8. Serve `tests/fixtures/dapp.html` from localhost, connect through the discovered `io.blaicos.unsafe` EIP-6963 provider, and approve the site. Confirm `window.ethereum` was not replaced if another wallet was already present.
 9. Submit the example `eth_sendTransaction`, approve the extension window, and confirm the returned hash/receipt on Anvil. Repeat once with explicit `gasPrice` to cover legacy signing; the default path covers EIP-1559.
 10. Exercise `personal_sign`, `eth_signTypedData_v4`, `wallet_addEthereumChain`, `wallet_switchEthereumChain`, and `wallet_watchAsset`; approve each request and verify the result in the popup/dapp.
+11. From **Approvals**, scan the fork (start with **Whole chain** on a short local chain, or the fork-point default on a fork). Grant an unlimited ERC-20 approval and an NFT `setApprovalForAll` beforehand, confirm both appear with the `UNLIMITED` / `All items` flags, revoke them, and confirm `cast call` reports `allowance() == 0` and `isApprovedForAll() == false` against the same RPC.
 
 Record the Chrome version, fork command (with secrets removed), transaction hashes, and screenshots for the release review.
 
@@ -153,7 +187,7 @@ The full Chrome Web Store submission kit is prepared in [`store/`](store/) and [
 - **Privacy policy** - [`store/PRIVACY.md`](store/PRIVACY.md) plus the hostable [`docs/privacy.html`](docs/privacy.html) (served via GitHub Pages at `https://darkartistry.github.io/unsafe-wallet/privacy.html`).
 - **Data-safety answers** - [`store/DATA-SAFETY.md`](store/DATA-SAFETY.md) for the dashboard's data-use form.
 - **Brand + icons** - [`store/BRAND.md`](store/BRAND.md) (rationale), the manifest icon set `public/icons/icon-{16,32,48,128}.png`, the 128 store icon and promo/marquee tiles in [`store/assets/`](store/assets/). All are generated from `public/icon.svg` via `npm run brand`.
-- **Store screenshots** - [`store/screenshots/`](store/screenshots/): 1280x800 shots of the create-wallet backup step, the multi-account switcher, the network switcher with logos, the token list with logos, the live RPC balance, and the onboarding hero.
+- **Store screenshots** - [`store/screenshots/`](store/screenshots/): 1280x800 shots of the create-wallet backup step, the multi-account switcher, the network switcher with logos, the token list with logos, the live RPC balance, the onboarding hero, and the approvals inspector (list and revoke).
 
 ### Captain decision required: listed vs unlisted
 
@@ -178,7 +212,7 @@ The authoritative product plan warns that a public wallet branded “UnSafe” a
 
 - `npm run dev` - watch build into `dist/`
 - `npm run typecheck` - strict TypeScript check
-- `npm test` - unit tests, including arbitrary-method proxy forwarding and the offscreen storage-isolation guard
+- `npm test` - unit tests, including arbitrary-method proxy forwarding, the approvals scanner against an in-memory fake chain, and the offscreen storage-isolation guard
 - `npm run check` - typecheck, tests, and production build
 - `npm run package` - production build and Web Store zip
 - `npm run brand` - regenerate the logo/icon/promo SVGs from `scripts/make-logo.mjs`
