@@ -1,4 +1,4 @@
-// Generates the United Star Ship brand system: the pixel starship emblem plus the store
+// Generates the United Starship brand system: the pixel starship emblem plus the store
 // promo tile and marquee lockup. The emblem is the SAME ship as the 3D mascot in
 // src/mascot.ts, drawn from the same outlines - a broad flat delta hull, wings whose tips
 // angle up, twin canted tail fins, an amber cockpit and twin amber exhausts - rasterised
@@ -163,7 +163,7 @@ function promoSVG(W, H, opts = {}) {
   <rect width="${W}" height="${H}" fill="url(#glow)"/>
   <rect x="0" y="0" width="8" height="${H}" fill="${PALETTE.hazard}"/>
   ${emblemRects(scale, ex, ey)}
-  <text x="${tx}" y="${H / 2 - subSize}" font-family="'Helvetica Neue',Arial,sans-serif" font-weight="800" font-size="${titleSize}" fill="#F4F8FD" letter-spacing="-1"><tspan fill="${PALETTE.hazard}">U</tspan>nited Star Ship</text>
+  <text x="${tx}" y="${H / 2 - subSize}" font-family="'Helvetica Neue',Arial,sans-serif" font-weight="800" font-size="${titleSize}" fill="#F4F8FD" letter-spacing="-1"><tspan fill="${PALETTE.hazard}">U</tspan>nited Starship</text>
   <text x="${tx + 2}" y="${H / 2 + Math.round(subSize * 0.5)}" font-family="'Helvetica Neue',Arial,sans-serif" font-weight="600" font-size="${subSize}" fill="#9DB0C6">${opts.subtitle ?? 'Guardrail-free dev wallet for forked-chain testing'}</text>
   ${opts.chip === false ? '' : `<g transform="translate(${tx + 2}, ${H / 2 + subSize + 14})">
     <rect width="${opts.chipW ?? 300}" height="${Math.round(subSize * 1.5)}" rx="7" fill="#241A00" stroke="${PALETTE.hazard}" stroke-opacity="0.5"/>

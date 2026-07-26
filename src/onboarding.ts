@@ -18,12 +18,12 @@ async function call<T>(method: string, params: Record<string, unknown> = {}): Pr
 const heroHtml = `
   <div class="hero ob" id="hero">
     <canvas id="mascot-canvas"></canvas>
-    <div class="hero-fallback"><img src="icons/icon-128.png" alt="United Star Ship" /></div>
+    <div class="hero-fallback"><img src="icons/icon-128.png" alt="United Starship" /></div>
   </div>`;
 
 const headHtml = `
   <div class="ob-head">
-    <div class="wm"><span>U</span>nited Star Ship</div>
+    <div class="wm"><span>U</span>nited Starship</div>
     <div class="tag">A full HD wallet for local and forked-chain testing - guardrail-free, test keys only.</div>
   </div>`;
 
@@ -38,7 +38,7 @@ function startCard(): string {
   return `
     <div class="card ob-import">
       <h2>Get started</h2>
-      <p class="muted" style="margin:0 0 6px">Open <b>United Star Ship</b> from your browser toolbar, then:</p>
+      <p class="muted" style="margin:0 0 6px">Open <b>United Starship</b> from your browser toolbar, then:</p>
       <ul class="ob-steps">
         <li><b>Create a new wallet</b> - generate a 12- or 24-word Secret Recovery Phrase, back it up, and confirm.</li>
         <li><b>Import an existing wallet</b> - restore from a Secret Recovery Phrase, or import a single account by private key (the Anvil/Foundry test-key path).</li>
@@ -53,13 +53,13 @@ function doneCard(current: ObState): string {
       <div class="ob-done">
         <div class="chk">✓</div>
         <strong>Your wallet is ready</strong>
-        <p class="muted">Open <b>United Star Ship</b> from your toolbar to manage accounts, switch networks, watch tokens, and connect to a dapp.</p>
+        <p class="muted">Open <b>United Starship</b> from your toolbar to manage accounts, switch networks, watch tokens, and connect to a dapp.</p>
         ${current.keyring.address ? `<p class="address">${escapeHtml(current.keyring.accounts[0]?.name ?? 'Account')} · ${escapeHtml(current.keyring.address)}</p>` : ''}
       </div>
     </div>`;
 }
 
-const footHtml = `<p class="ob-foot muted dim">Open source and MIT licensed. United Star Ship coexists with MetaMask via EIP-6963; it never replaces it.</p>`;
+const footHtml = `<p class="ob-foot muted dim">Open source and MIT licensed. United Starship coexists with MetaMask via EIP-6963; it never replaces it.</p>`;
 
 // Lazy-mount the 3D mascot over the static-logo fallback when WebGL is available.
 function mountMascot() {

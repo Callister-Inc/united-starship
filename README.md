@@ -1,24 +1,24 @@
-# United Star Ship
+# United Starship
 
 > ## ⚠ Developer wallet. Test keys only.
 >
-> **United Star Ship is a developer/test wallet for local and forked chains.
+> **United Starship is a developer/test wallet for local and forked chains.
 > Test keys only: never import a key, or fund an account, that holds real funds.**
 >
 > It deliberately removes the consumer-safety guardrails a real wallet has (see below), so the only key that is safe in it is a key that is worthless.
-> The old name (“UnSafe Wallet”) carried that warning by itself; **“United Star Ship” does not**, so the warning is carried permanently by the product instead: a hazard-amber banner on every popup, approval, and onboarding screen, which is never hidden, shrunk, or made dismissible.
+> The old name (“UnSafe Wallet”) carried that warning by itself; **“United Starship” does not**, so the warning is carried permanently by the product instead: a hazard-amber banner on every popup, approval, and onboarding screen, which is never hidden, shrunk, or made dismissible.
 
-United Star Ship is Callister Inc's guardrail-free Ethereum developer wallet. It is a from-scratch Manifest V3 Chrome extension for local chains and mainnet forks: it trusts the configured JSON-RPC endpoint, signs with keys you create or import (a BIP-39 HD wallet, or standalone test keys), and does not substitute hosted data or apply mainnet address/network blocklists.
+United Starship is Callister Inc's guardrail-free Ethereum developer wallet. It is a from-scratch Manifest V3 Chrome extension for local chains and mainnet forks: it trusts the configured JSON-RPC endpoint, signs with keys you create or import (a BIP-39 HD wallet, or standalone test keys), and does not substitute hosted data or apply mainnet address/network blocklists.
 
 This is an MVP, not a consumer wallet or a MetaMask replacement.
 
-## Why United Star Ship (and why it's distinct from MetaMask)
+## Why United Starship (and why it's distinct from MetaMask)
 
 MetaMask is a consumer wallet.
 Its job is to protect ordinary users holding real funds, so it is built around consumer-safety rails: it warns on or restricts unusual custom networks, it does not exist to pass arbitrary `anvil_*` or `tenderly_*` cheat RPCs straight through to your node, it layers on phishing, allowance, and scam guardrails, and it is not designed for rapidly adding and discarding throwaway networks and tokens against a fork.
 Those rails are exactly right for a consumer wallet, and exactly the friction a protocol developer hits when testing against a local or forked chain (blAIcos forks, Anvil, Foundry, Tenderly).
 
-United Star Ship is a full-featured wallet in its own right: a BIP-39 HD wallet with multiple accounts, import by Secret Recovery Phrase or by private key, a network switcher over a bundled catalog of common EVM networks, and a bundled token catalog.
+United Starship is a full-featured wallet in its own right: a BIP-39 HD wallet with multiple accounts, import by Secret Recovery Phrase or by private key, a network switcher over a bundled catalog of common EVM networks, and a bundled token catalog.
 What sets it apart from MetaMask is not a shorter feature list but the deliberate removal of consumer-safety rails, for testing only:
 
 - **Verbatim configured-RPC passthrough**, cheat methods included (`anvil_*`, `hardhat_*`, `tenderly_*`, `evm_*`).
@@ -28,14 +28,14 @@ What sets it apart from MetaMask is not a shorter feature list but the deliberat
 
 The trade-off is stated plainly and permanently: a prominent hazard-amber banner reading **"DEV WALLET - TEST KEYS ONLY. For local and forked chains: never import a key or fund an account that holds real funds."** is shown on every popup, approval, and onboarding screen, because removing the guardrails is only safe when the key is worthless.
 
-Be explicit about the danger, because the name no longer is. Because it removes those protections, United Star Ship **must never hold real keys or real funds**.
+Be explicit about the danger, because the name no longer is. Because it removes those protections, United Starship **must never hold real keys or real funds**.
 It is not a consumer wallet.
 By default it only claims `window.ethereum` when no other provider is present, so it **coexists with MetaMask through EIP-6963** (`inc.callister.unitedstarship`, `isMetaMask: false`) rather than replacing it. The provider is always reachable as `window.ussEthereum`.
 
 ## What this cut proves
 
 - EIP-1193 `request`, event listeners, standard error codes, and opt-in legacy `window.ethereum` injection.
-- EIP-6963 discovery as `inc.callister.unitedstarship` / “United Star Ship” with `isMetaMask: false` and `isUnitedStarShip: true`.
+- EIP-6963 discovery as `inc.callister.unitedstarship` / “United Starship” with `isMetaMask: false` and `isUnitedStarship: true`.
 - Coexistence with other wallets: `window.ethereum` is only set when absent. The provider is always available as `window.ussEthereum`; setting `localStorage['uss:legacy-provider']='true'` opts into taking the legacy slot on the next page load.
 - `eth_getBalance` and ERC-20 `balanceOf` always go to the active configured RPC, including when `chainId` is `0x1`.
 - Any HTTP(S) RPC, chain ID, duplicate chain ID, and ERC-20 address can be added. There is no known-token or known-network list.
@@ -107,7 +107,7 @@ await uss.request({
 });
 ```
 
-Fork chain 1 by adding a network whose chain ID is `1` and RPC URL is the fork endpoint. The balance shown by United Star Ship will still be the result of `eth_getBalance` from that endpoint. Add a forked ERC-20 from the Tokens tab; metadata probing and `balanceOf` also use that same endpoint.
+Fork chain 1 by adding a network whose chain ID is `1` and RPC URL is the fork endpoint. The balance shown by United Starship will still be the result of `eth_getBalance` from that endpoint. Add a forked ERC-20 from the Tokens tab; metadata probing and `balanceOf` also use that same endpoint.
 
 The blAIcos integration surface is standard and intentionally frictionless after one approval:
 
@@ -166,7 +166,7 @@ Automated Chrome runners do not reliably load unpacked MV3 extensions, so this b
 1. Run `npm ci && npm run check && npm run package`.
 2. Start a chain-1 fork: `anvil --fork-url "$YOUR_ARCHIVE_RPC" --chain-id 1`. Keep it bound to localhost.
 3. Open `chrome://extensions`, enable Developer mode, click **Load unpacked**, and select the generated `dist/` directory. Confirm Chrome reports no manifest or service-worker errors.
-4. Open United Star Ship and set up an account with a disposable passphrase: create a new wallet (generating a Secret Recovery Phrase), restore one by Secret Recovery Phrase, or import Anvil account zero (`0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80`) by private key. Confirm the permanent hazard-amber **DEV WALLET - TEST KEYS ONLY** banner remains visible on every popup screen.
+4. Open United Starship and set up an account with a disposable passphrase: create a new wallet (generating a Secret Recovery Phrase), restore one by Secret Recovery Phrase, or import Anvil account zero (`0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80`) by private key. Confirm the permanent hazard-amber **DEV WALLET - TEST KEYS ONLY** banner remains visible on every popup screen.
 5. Add `http://127.0.0.1:8545` as a network with chain ID `1`, then select it. Confirm the displayed address balance matches `cast balance <address> --rpc-url http://127.0.0.1:8545`.
 6. Change that balance through the fork (`cast rpc anvil_setBalance <address> 0x21e19e0c9bab2400000 --rpc-url http://127.0.0.1:8545`), refresh the popup, and confirm the new value appears. This proves chain-1 balance reads use the configured fork rather than a hosted API.
 7. From Tokens, add a contract that exists in the fork - mainnet USDC (`0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48`) is convenient. Confirm it is accepted on the chain-1 fork and `balanceOf` matches a direct `cast call` against the same RPC. For plain non-forked Anvil, deploy any ERC-20 and add its address instead.
@@ -183,13 +183,13 @@ Record the Chrome version, fork command (with secrets removed), transaction hash
 npm run package
 ```
 
-This creates `artifacts/united-star-ship-0.1.0.zip` containing only the bundled MV3 extension. Production output contains no remote scripts, `eval`, source-map fetches, or CDN assets.
+This creates `artifacts/united-starship-0.1.0.zip` containing only the bundled MV3 extension. Production output contains no remote scripts, `eval`, source-map fetches, or CDN assets.
 
 ### Store submission assets
 
 The full Chrome Web Store submission kit is prepared in [`store/`](store/) and [`docs/`](docs/); the maintainer's remaining step is a guided dashboard flow (see the submission runbook noted below):
 
-- **Listing copy** - [`store/LISTING.md`](store/LISTING.md): name, <=132-char summary, Developer Tools category, full description (with the "why United Star Ship vs MetaMask" narrative above), single-purpose statement, and paste-ready justifications for every permission and host permission.
+- **Listing copy** - [`store/LISTING.md`](store/LISTING.md): name, <=132-char summary, Developer Tools category, full description (with the "why United Starship vs MetaMask" narrative above), single-purpose statement, and paste-ready justifications for every permission and host permission.
 - **Privacy policy** - [`store/PRIVACY.md`](store/PRIVACY.md) plus the hostable [`docs/privacy.html`](docs/privacy.html) (served via GitHub Pages at `https://callister-inc.github.io/mjolnir/privacy.html`).
 - **Data-safety answers** - [`store/DATA-SAFETY.md`](store/DATA-SAFETY.md) for the dashboard's data-use form.
 - **Brand + icons** - [`store/BRAND.md`](store/BRAND.md) (rationale), the manifest icon set `public/icons/icon-{16,32,48,128}.png`, the 128 store icon and promo/marquee tiles in [`store/assets/`](store/assets/). All are generated from `public/icon.svg` via `npm run brand`.
@@ -197,11 +197,11 @@ The full Chrome Web Store submission kit is prepared in [`store/`](store/) and [
 
 ### Captain decision required: listed vs unlisted
 
-The authoritative product plan warns that a public wallet able to sign chain-1 transactions with the consumer guardrails removed may draw review scrutiny, and the rebrand to “United Star Ship” does not change that: the capability is the same, only the name is calmer, which is precisely why the hazard banner stays on every screen. **Do not choose the listing visibility implicitly.** The reliable MVP distribution path is an **unlisted Chrome Web Store listing**; the captain must decide listed vs unlisted before submission. Load-unpacked remains the primary development path.
+The authoritative product plan warns that a public wallet able to sign chain-1 transactions with the consumer guardrails removed may draw review scrutiny, and the rebrand to “United Starship” does not change that: the capability is the same, only the name is calmer, which is precisely why the hazard banner stays on every screen. **Do not choose the listing visibility implicitly.** The reliable MVP distribution path is an **unlisted Chrome Web Store listing**; the captain must decide listed vs unlisted before submission. Load-unpacked remains the primary development path.
 
 ## Security posture and MVP limits
 
-- Warn, do not block: United Star Ship does not decide whether an endpoint, chain ID, token, RPC method, or transaction is safe.
+- Warn, do not block: United Starship does not decide whether an endpoint, chain ID, token, RPC method, or transaction is safe.
 - Full BIP-39 HD wallet: multiple accounts, seed-phrase and private-key import, and reveal seed / show private key behind the passphrase, all restorable from your own Secret Recovery Phrase; the remaining limits are no developer-run cloud recovery service, no hardware wallet, no cloud sync, no simulation, no phishing detection, and no production-vault claims.
 - Unlock state is intentionally lost with the offscreen document/browser session.
 - The broad host permission is necessary because the user may configure any RPC hostname. No other destination is compiled into runtime code.
@@ -212,7 +212,7 @@ The authoritative product plan warns that a public wallet able to sign chain-1 t
 
 - The visual identity is **the courier**: an original faceted exploration starship - a flat broad delta hull, upswept wingtips, twin canted fins - on a cool graphite/steel palette with a single hazard-amber accent, deliberately distinct from MetaMask and modelled on no existing franchise ship. See [`store/BRAND.md`](store/BRAND.md); all marks are generated from one source (`scripts/make-logo.mjs`, `npm run brand`).
 - First install opens an **onboarding hero page** (`onboarding.html`) with the "test keys only" warning, the value proposition, and the create-or-import wallet setup flow.
-- That hero shows an animated **3D mascot** built with three.js - the same ship, which turns a full 360 degrees to keep its nose on your cursor and drifts when you leave it alone. It is lazy-loaded and code-split (`dist/mascot.js`) so it never touches the popup or service-worker path, and it degrades to the static logo when WebGL is unavailable. Build details and how to swap the model are in [`docs/3d-mascot.md`](docs/3d-mascot.md).
+- That hero shows an animated **3D mascot** built with three.js - the same ship, which turns a full 360 degrees to keep its nose on your cursor, banks into the turn, and drifts when you leave it alone, with sparse star streaks flying past along whatever heading it is pointing (dropped under `prefers-reduced-motion`). It is lazy-loaded and code-split (`dist/mascot.js`) so it never touches the popup or service-worker path, and it degrades to the static logo when WebGL is unavailable. Build details and how to swap the model are in [`docs/3d-mascot.md`](docs/3d-mascot.md).
 
 ## Scripts
 

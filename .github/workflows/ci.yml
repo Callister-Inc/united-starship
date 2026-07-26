@@ -22,6 +22,6 @@ jobs:
       - run: npm run package
       - uses: actions/upload-artifact@v4
         with:
-          name: united-star-ship-extension
-          path: artifacts/united-star-ship-0.1.0.zip
+          name: united-starship-extension
+          path: artifacts/united-starship-0.1.0.zip
           if-no-files-found: error

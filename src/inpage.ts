@@ -2,9 +2,9 @@ import { normalizeProviderRequest } from './provider-router';
 
 type Listener = (...args: unknown[]) => void;
 
-class UnitedStarShipProvider {
+class UnitedStarshipProvider {
   readonly isMetaMask = false;
-  readonly isUnitedStarShip = true;
+  readonly isUnitedStarship = true;
   selectedAddress: string | null = null;
   chainId: string | null = null;
   private listeners = new Map<string, Set<Listener>>();
@@ -25,7 +25,7 @@ class UnitedStarShipProvider {
     return new Promise((resolve, reject) => {
       const timeout = window.setTimeout(() => {
         window.removeEventListener('message', receive);
-        reject(this.error(4900, 'United Star Ship did not respond'));
+        reject(this.error(4900, 'United Starship did not respond'));
       }, 120_000);
       const receive = (event: MessageEvent) => {
         if (event.source !== window || event.data?.target !== 'USS_PAGE_RESPONSE' || event.data.id !== id) return;
@@ -63,10 +63,10 @@ class UnitedStarShipProvider {
   }
 }
 
-const provider = new UnitedStarShipProvider();
+const provider = new UnitedStarshipProvider();
 const info = Object.freeze({
   uuid: '5aa95d65-0f1f-4c63-8f49-7610f1f61d21',
-  name: 'United Star Ship',
+  name: 'United Starship',
   // The brand mark, redrawn as vector: the courier's flat delta hull seen from above, with
   // the amber cockpit and twin amber exhausts. Same ship as the emblem and the 3D mascot.
   icon: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%23141a25'/><path d='M32 8 40 22 46 32 51 44 40 41 36 52 32 45 28 52 24 41 13 44 18 32 24 22Z' fill='%239fb0c4'/><path d='M32 8 36 15 35 44 32 45 29 44 28 15Z' fill='%23eaf2fb'/><path d='M46 32 51 44 44 42 43 34Z' fill='%23eaf2fb'/><path d='M18 32 13 44 20 42 21 34Z' fill='%23eaf2fb'/><path d='M32 15 34 20 34 25 30 25 30 20Z' fill='%23ffc400'/><rect x='24' y='40' width='5' height='4' fill='%23ffc400'/><rect x='35' y='40' width='5' height='4' fill='%23ffc400'/></svg>",

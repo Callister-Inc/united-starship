@@ -1,4 +1,4 @@
-// United Star Ship 3D mascot: the "courier", a low-poly exploration dropship.
+// United Starship 3D mascot: the "courier", a low-poly exploration dropship.
 // Lazy-loaded (bundled as its own mascot.js) and mounted onto the onboarding/popup/lock
 // hero only when WebGL is available; the static logo is the fallback.
 //
@@ -17,6 +17,9 @@
 //    shortest arc so the wrap past +/-pi never snaps. It banks into its own turn.
 //  - DRIFT (idle): pointer still -> a slow yaw sweep, a bob, a lazy roll, and the glowing
 //    wireframe "hologram" overlay pulsing in and out over the solid panels.
+//  - STAR STREAKS: sparse motion-blurred stars fly past along the ship's own heading (the
+//    field is parented to the ship), so it reads as travelling wherever it turns. Dropped
+//    entirely under prefers-reduced-motion.
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
@@ -190,6 +193,76 @@ function buildShip(): { model: THREE.Group; parts: THREE.BufferGeometry[] } {
   return { model, parts };
 }
 
+// --- star streaks ---------------------------------------------------------
+// Thin motion-blurred stars flying past, so the ship reads as travelling. Deliberately
+// sparse: each streak waits a random beat after it passes before it comes round again, so
+// the field is occasional rather than a constant starfield fighting the wallet UI for
+// attention. One `LineSegments` for the whole field - one geometry, one draw call, no
+// particle system - and the caller parents it to the ship, so the streaks always run along
+// whatever heading the ship is currently pointing.
+type Streak = { x: number; y: number; z: number; len: number; speed: number; bright: number; wait: number };
+
+function buildStreaks(count: number, spread: number, far: number): { field: THREE.LineSegments; step: (dt: number) => void } {
+  const positions = new Float32Array(count * 6);
+  const colors = new Float32Array(count * 6);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const field = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({
+    vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+  }));
+  field.frustumCulled = false;
+
+  const spawn = (s: Streak, first: boolean): void => {
+    // ring out from the flight axis, so streaks pass around the hull rather than through it
+    const angle = Math.random() * Math.PI * 2;
+    const radius = 6 + Math.pow(Math.random(), 0.6) * spread;
+    s.x = Math.cos(angle) * radius;
+    s.y = Math.sin(angle) * radius * 0.62; // flatter field: it reads better in a wide hero
+    s.z = first ? -far + Math.random() * far * 2 : far;
+    s.speed = 26 + Math.random() * 54;
+    s.len = 2.5 + s.speed * (0.10 + Math.random() * 0.09); // faster star, longer blur
+    s.bright = 0.5 + Math.random() * 0.5;
+    s.wait = first ? Math.random() * 2.4 : 0.6 + Math.random() * 3.4;
+  };
+  const streaks: Streak[] = Array.from({ length: count }, () => {
+    const s = { x: 0, y: 0, z: 0, len: 0, speed: 0, bright: 0, wait: 0 };
+    spawn(s, true);
+    return s;
+  });
+
+  const near = new THREE.Color(COLORS.holo);
+  const step = (dt: number): void => {
+    for (let i = 0; i < streaks.length; i++) {
+      const s = streaks[i]!;
+      const p = i * 6, c = i * 6;
+      // A streak that is waiting its turn must COLLAPSE to a zero-length segment, not just
+      // go black: this material blends additively onto a transparent canvas, so a dim line
+      // still writes alpha, hides the hero's own background behind it, and reads as a dark
+      // scratch instead of a faint star. Degenerate segments rasterise nothing at all.
+      if (s.wait > 0 || s.z < -far) {
+        if (s.wait > 0) s.wait -= dt; else spawn(s, false);
+        positions.fill(0, p, p + 6);
+        colors.fill(0, c, c + 6);
+        continue;
+      }
+      s.z -= s.speed * dt;
+      // Fade in as it arrives and out as it leaves, so nothing pops into existence - but
+      // only down to a floor, and with both ends of the segment at the same value, for the
+      // same reason: everything drawn stays brighter than the background behind it.
+      const lit = s.bright * (0.7 + 0.3 * Math.min(1, (far - Math.abs(s.z)) / 10));
+      positions[p] = s.x; positions[p + 1] = s.y; positions[p + 2] = s.z;
+      positions[p + 3] = s.x; positions[p + 4] = s.y; positions[p + 5] = s.z + s.len;
+      colors[c] = colors[c + 3] = near.r * lit;
+      colors[c + 1] = colors[c + 4] = near.g * lit;
+      colors[c + 2] = colors[c + 5] = near.b * lit;
+    }
+    geo.attributes.position!.needsUpdate = true;
+    geo.attributes.color!.needsUpdate = true;
+  };
+  return { field, step };
+}
+
 function initMascot(): void {
   const canvas = document.getElementById('mascot-canvas') as HTMLCanvasElement | null;
   const hero = document.getElementById('hero');
@@ -243,9 +316,16 @@ function initMascot(): void {
   const yawGroup = new THREE.Group();
   const bankGroup = new THREE.Group();
   bankGroup.add(model);
+  // The streak field is a CHILD of the ship's own frame, so the stars always run along the
+  // heading the ship is pointing: turn the ship and the whole flight direction turns with
+  // it. Dropped under prefers-reduced-motion (the onboarding loader already refuses to
+  // inject the mascot at all in that case; this keeps the popup honest too).
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const streaks = reduced ? null : buildStreaks(compact ? 14 : 24, compact ? 16 : 26, compact ? 34 : 46);
+  if (streaks) bankGroup.add(streaks.field);
   yawGroup.add(bankGroup);
   pitchGroup.add(yawGroup);
-  pitchGroup.scale.setScalar(0.46);
+  pitchGroup.scale.setScalar(compact ? 0.38 : 0.46);
   scene.add(pitchGroup);
 
   // interaction state
@@ -278,12 +358,13 @@ function initMascot(): void {
   resize();
 
   let ready = false;
-  let lastFrame = -1;
+  let lastFrame = 0;
   const minFrameGap = compact ? 1 / 32 : 0; // cap the popup to ~32fps; onboarding runs free
   function tick(): void {
     requestAnimationFrame(tick);
     const t = clock.getElapsedTime();
     if (minFrameGap && t - lastFrame < minFrameGap) return;
+    const dt = Math.min(0.05, t - lastFrame); // clamped: a backgrounded tab must not jump
     lastFrame = t;
     const idle = t - lastMove > 1.1;
     if (idle) {
@@ -305,6 +386,7 @@ function initMascot(): void {
 
     // "changing": the holographic wireframe pulses, strongest when idle
     wireMat.opacity = (idle ? 0.24 : 0.08) * (0.5 + 0.5 * Math.sin(t * 1.8));
+    streaks?.step(dt);
 
     renderer.render(scene, camera);
     if (!ready) { ready = true; hero!.classList.add('webgl-ready'); }

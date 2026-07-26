@@ -1,6 +1,6 @@
-# United Star Ship - brand & logo rationale
+# United Starship - brand & logo rationale
 
-**Product name:** United Star Ship (short form **USS**). **Publisher:** Callister Inc.
+**Product name:** United Starship (short form **USS**). **Publisher:** Callister Inc.
 The product shipped previously as “UnSafe Wallet”. That name did safety work by itself; this one does not, which is why the hazard signage in both the identity and the UI has to carry the whole warning now (see [Hazard signage](#hazard-signage)).
 
 ## Concept: the courier
@@ -30,7 +30,7 @@ The name no longer warns anyone, so these carry it instead, and none of them is 
 The brief requires an identity that could never be mistaken for MetaMask, and never impersonates it.
 
 - **No fox, no animal.** The hero is a machine, not a creature.
-- **No MetaMask orange.** MetaMask's brand is a warm amber (~`#F6851B`). United Star Ship's accent is a distinctly more yellow **hazard amber `#FFC400`**, used as caution signage, and the dominant colour is cool **chrome steel**, which MetaMask never uses.
+- **No MetaMask orange.** MetaMask's brand is a warm amber (~`#F6851B`). United Starship's accent is a distinctly more yellow **hazard amber `#FFC400`**, used as caution signage, and the dominant colour is cool **chrome steel**, which MetaMask never uses.
 - **Different gestalt.** Cool graphite + steel + a single hazard stripe reads as "industrial / dev-tool / danger", the opposite of MetaMask's soft consumer look.
 - **Different shape language.** A faceted flat-delta craft on a dark tile shares nothing with a rounded orange fox head.
 
@@ -52,10 +52,10 @@ Boldness is spent in exactly one place: the hazard amber. Everything else stays 
 
 ## Wordmark
 
-The wordmark is **United Star Ship**, set in the display stack (heavy weight, tight tracking) with the leading **U** in hazard amber `#FFC400` and the rest in steel highlight `#F4F8FD`.
+The wordmark is **United Starship**, set in the display stack (heavy weight, tight tracking) with the leading **U** in hazard amber `#FFC400` and the rest in steel highlight `#F4F8FD`.
 That single accented letter is the whole wordmark rule: it echoes the ship's one amber accent, and it is the same treatment the old wordmark used on its first syllable.
 
-- Always written **United Star Ship** - three words, capitalised, no "Wallet" suffix, never "UNITED STAR SHIP" in body copy. **USS** is the accepted short form in running text and in identifiers (`window.ussEthereum`).
+- Always written **United Starship** - two words, "Starship" as one word, capitalised, no "Wallet" suffix, never "UNITED STARSHIP" in body copy. **USS** is the accepted short form in running text and in identifiers (`window.ussEthereum`).
 - The publisher is written **Callister Inc** (no comma, no period).
 - Never lock the wordmark up with another wallet's name or mark, and never imply endorsement by one.
 - In store artwork the wordmark always appears with the hazard chip (`⚠ TEST KEYS ONLY`) in the same lockup; the name is calm, so the artwork must not be. Do not ship a lockup without it.

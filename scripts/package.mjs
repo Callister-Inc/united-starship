@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const artifacts = resolve(root, 'artifacts');
-const target = resolve(artifacts, 'united-star-ship-0.1.0.zip');
+const target = resolve(artifacts, 'united-starship-0.1.0.zip');
 await mkdir(artifacts, { recursive: true });
 await rm(target, { force: true });
 const result = spawnSync('zip', ['-qr', target, '.'], { cwd: resolve(root, 'dist'), stdio: 'inherit' });

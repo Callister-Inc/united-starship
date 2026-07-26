@@ -158,7 +158,7 @@ describe('signing (unchanged crypto core)', () => {
   });
 
   it('signs personal_sign bytes and recovers the Anvil account', async () => {
-    const data = stringToHex('United Star Ship Anvil smoke test');
+    const data = stringToHex('United Starship Anvil smoke test');
     const signature = await signPersonalMessage(ANVIL_PRIVATE_KEY, data);
     await expect(recoverMessageAddress({ message: { raw: data }, signature })).resolves.toBe(ANVIL_ADDRESS);
   });
@@ -166,7 +166,7 @@ describe('signing (unchanged crypto core)', () => {
   it('signs eth_signTypedData_v4 data derived from the seed and recovers the account', async () => {
     const privateKey = mnemonicPrivateKey(ANVIL_MNEMONIC, 0);
     const typedData = {
-      domain: { name: 'United Star Ship', version: '1', chainId: 31337, verifyingContract: '0x000000000000000000000000000000000000dEaD' },
+      domain: { name: 'United Starship', version: '1', chainId: 31337, verifyingContract: '0x000000000000000000000000000000000000dEaD' },
       types: { ForkAction: [{ name: 'method', type: 'string' }, { name: 'amount', type: 'uint256' }] },
       primaryType: 'ForkAction',
       message: { method: 'anvil_setBalance', amount: 10n ** 18n },

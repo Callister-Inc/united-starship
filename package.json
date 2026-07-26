@@ -1,9 +1,9 @@
 {
-  "name": "united-star-ship",
+  "name": "united-starship",
   "version": "0.1.0",
   "private": true,
   "author": "Callister Inc",
-  "description": "United Star Ship - a guardrail-free Ethereum dev wallet for local forks and test keys.",
+  "description": "United Starship - a guardrail-free Ethereum dev wallet for local forks and test keys.",
   "type": "module",
   "scripts": {
     "clean": "node scripts/clean.mjs",

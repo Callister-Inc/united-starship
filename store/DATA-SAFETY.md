@@ -1,10 +1,10 @@
-# United Star Ship - Data Safety / Privacy Practices Answers
+# United Starship - Data Safety / Privacy Practices Answers
 
 Dashboard-ready answers for the Chrome Web Store "Privacy practices" and data-use form.
 Publisher / data controller: **Callister Inc**.
 
 In the Chrome Web Store sense, "collect" means transmitting user data off the user's device to the developer or a third party.
-By that definition, United Star Ship collects nothing.
+By that definition, United Starship collects nothing.
 All of the extension's data (the encrypted vault - the Secret Recovery Phrase and any imported private keys - plus configured networks, added tokens, and per-site permissions) is stored locally in chrome.storage.local on the user's own device and is never transmitted to the developer or to any third party.
 The extension's only runtime network egress is JSON-RPC requests to an RPC endpoint the user configures themselves.
 

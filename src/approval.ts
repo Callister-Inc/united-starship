@@ -33,7 +33,7 @@ async function render() {
       <div class="req-origin">${escapeHtml(pending.origin)}</div>
       <h2>Review exact request</h2>
       <pre>${escapeHtml(JSON.stringify(pending.payload, null, 2))}</pre>
-      <p class="muted">United Star Ship warns but does not simulate, block, score, or send this request to any external detection service.</p>
+      <p class="muted">United Starship warns but does not simulate, block, score, or send this request to any external detection service.</p>
       <div class="approval-actions"><button class="secondary" id="reject">Reject</button><button id="approve">Approve</button></div>
     </div>`;
   document.querySelector('#reject')?.addEventListener('click', () => void decide(false));

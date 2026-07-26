@@ -3,7 +3,7 @@ import { english, generateMnemonic, mnemonicToAccount, privateKeyToAccount } fro
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english';
 
-// United Star Ship keyring: pure key/mnemonic crypto with no chrome/DOM dependency, so
+// United Starship keyring: pure key/mnemonic crypto with no chrome/DOM dependency, so
 // it can be unit-tested and reused by the offscreen document. All BIP-39/BIP-32/44
 // work goes through viem (which wraps the audited @scure libraries); we never hand-roll
 // derivation. HD accounts use the standard Ethereum path m/44'/60'/0'/0/index.

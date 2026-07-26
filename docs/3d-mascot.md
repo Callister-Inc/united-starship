@@ -1,6 +1,6 @@
 # The 3D mascot: the courier
 
-United Star Ship's onboarding, popup, and lock heroes show an animated 3D mascot: **the courier**, a low-poly exploration dropship - a broad, very flat delta hull in faceted white/light-grey panels, with upswept wingtips, twin outward-canted tail fins, amber cockpit glass and twin amber exhausts.
+United Starship's onboarding, popup, and lock heroes show an animated 3D mascot: **the courier**, a low-poly exploration dropship - a broad, very flat delta hull in faceted white/light-grey panels, with upswept wingtips, twin outward-canted tail fins, amber cockpit glass and twin amber exhausts.
 It is original geometry for this project and is not modelled on any franchise ship (rationale and the IP note: [`store/BRAND.md`](../store/BRAND.md)); the static emblem in `scripts/make-logo.mjs` is the same ship drawn top-down in pixels.
 It is built with [three.js](https://threejs.org), bundled locally, and lazy-loaded so it never touches the popup or service-worker critical path.
 
@@ -27,6 +27,7 @@ initMascot()
   scene.environment = PMREMGenerator.fromScene(new RoomEnvironment())  // studio reflections for chrome
   lights    = HemisphereLight + two DirectionalLights
   model     = buildShip() -> extruded plate meshes               // the ship itself
+  streaks   = buildStreaks() -> one LineSegments                 // stars flying past
   loop      = requestAnimationFrame(tick)                       // orient + animate + render
 ```
 
@@ -61,6 +62,19 @@ Each frame `tick()`:
 3. **Idle (pointer away):** the ship sweeps slowly round the compass, bobs, rolls lazily, and the wireframe overlay pulses stronger, so it "flies and changes" on its own.
 
 The three rotations live in **nested groups** - `pitch -> yaw -> bank` - because bank has to happen in the ship's own frame; a single Euler would roll it about the world axis and look wrong.
+
+### Star streaks
+
+`buildStreaks(count, spread, far)` returns one `THREE.LineSegments` plus a `step(dt)`: the whole field is a single geometry and a single draw call (14 segments in the popup, 24 on the onboarding hero), with no particle system anywhere near it. Each streak is one segment lying along the flight axis, travelling from `+far` to `-far`; its length is tied to its speed, so a fast star blurs longer. After it passes it **waits a random beat** before coming round again, which is what keeps the field occasional rather than a constant starfield competing with the wallet UI.
+
+The field is a child of `bankGroup`, i.e. of the ship's own frame, so the stars always run along the heading the ship is currently pointing: turn the ship and the whole flight direction turns with it.
+
+Two rules that are easy to break here, both because the canvas is transparent and the material blends additively:
+
+- A streak that is waiting must **collapse to a zero-length segment**, not merely be coloured black. A dim additive line still writes alpha, which hides the hero's own CSS background behind it - it renders as a dark scratch across the hero.
+- For the same reason every drawn streak keeps a **brightness floor** and both endpoints share one value. Fading a tail to near-zero brings the dark-scratch artefact back.
+
+Under `prefers-reduced-motion: reduce` the field is not built at all.
 4. Renders, and on the first frame adds `.webgl-ready` to `#hero`, which fades the static-logo fallback out via CSS.
 
 ## Lazy-loading and the WebGL fallback
