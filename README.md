@@ -39,8 +39,10 @@ By default it only claims `window.ethereum` when no other provider is present, s
 - Reveal the Secret Recovery Phrase and show any account's private key behind the passphrase; lock and unlock with the passphrase.
 - All mnemonic generation, derivation, and signing use the audited viem library (which wraps `@scure/bip39` and `@scure/bip32`); the seed plus any imported private keys live in one AES-256-GCM vault (PBKDF2-SHA-256, 310,000 iterations), and the decrypted secrets exist only in offscreen-document memory, never in the service worker.
 - EIP-1559 and legacy transaction signing with overridable fields, RPC-fetched nonce/gas/fees, `personal_sign`, and `eth_signTypedData_v4`.
-- Explicit dapp approvals for connection, networks, tokens, transactions, and messages; connected-site revocation in the popup.
+- **Send** the native coin, any watched ERC-20, and any ERC-721/ERC-1155 item you hold: recipient validation (shape plus EIP-55 checksum), a Max derived from the quote's own gas and fee numbers, a fee estimate and an exact-call review before signing, then pending → confirmed with the transaction hash and a balance re-read from chain. Amounts are scaled by the asset's own decimals and never pass through a float; more decimal places than the asset holds is refused rather than silently rounded.
+- Explicit dapp approvals for connection, networks, tokens, transactions, and messages; connected-site revocation in the popup. The approval screen is a real review: origin, network name, chain ID and RPC URL, from/to/value/gas/fee, and the calldata decoded to a method name and named parameters where that can be done **locally** - anything else is shown as raw hex and labelled undecoded. `personal_sign` messages render as readable text when the bytes are valid printable UTF-8 and as hex when they are not; `eth_signTypedData_v4` shows the domain, primary type and message fields.
 - Token approvals inspection and revocation from an **Approvals** tab: discover every ERC-20 allowance, ERC-721/ERC-1155 `ApprovalForAll` operator, single-item ERC-721 approval, and Permit2 allowance the active account has granted, then revoke individually or in a batch, or set an ERC-20/Permit2 allowance to an exact amount.
+- An **NFTs** tab that discovers ERC-721 and ERC-1155 holdings the same RPC-only way: a chunked `eth_getLogs` sweep for incoming transfers, then a live `ownerOf` / `balanceOf` so only what is still held is listed, plus add-by-contract-address as the reliable manual path and `safeTransferFrom` to send an item. Artwork is rendered **only when it is stored on chain** as a `data:` URI - an image hosted off chain (HTTP, IPFS, Arweave) is never fetched and never rewritten to a public gateway, and those items show their metadata and a copyable URI instead of a broken image.
 - No price, portfolio, token-list, phishing, simulation, analytics, telemetry, or hosted wallet API calls. The only runtime network egress is to user-configured RPC URLs.
 
 ## Architecture
@@ -122,9 +124,57 @@ await uss.request({
 });
 ```
 
+## Sending
+
+Send is a first-class wallet action, not a dapp round trip: the balance card and every watched
+token carry a **Send**, and every item on the NFTs tab can be transferred with
+`safeTransferFrom`.
+
+- **Amounts never touch a float.** The decimal string you type is scaled by the asset's own
+  decimals into base units. An amount with more decimal places than the asset can hold is
+  *refused*, because viem's `parseUnits` would otherwise round it - silently changing the
+  number you typed is worse than declining it.
+- **Max comes from the quote.** The wallet prices the exact call first, then offers
+  `balance - fee ceiling` computed from the same gas and fee numbers the transaction will be
+  built with. A Max recomputed from the displayed balance disagrees with the built
+  transaction and fails on "insufficient funds for gas * price + value".
+- **Recipients are checked for shape and EIP-55 checksum only.** There is no address book, no
+  name resolution and no scam list. A mistyped checksummed address is rejected (viem's
+  `getAddress` silently re-checksums one, so the check is explicit); the zero address and a
+  send to yourself warn rather than block.
+- **A review card before signing** shows the network, chain ID and RPC URL, the gas and fee
+  ceiling, and the literal call - `to`, `value`, and the calldata prefix - so what you approve
+  is what gets signed.
+- **Honest outcomes.** The transaction hash is persisted *before* the receipt wait begins, so
+  a service-worker eviction mid-wait cannot turn a broadcast transaction into a silent hang;
+  the popup shows pending → confirmed (or a revert, said plainly), then re-reads the balance
+  from chain.
+
+## NFTs: discovery that works on a chain nobody indexes
+
+The **NFTs** tab finds ERC-721 and ERC-1155 holdings the same way the Approvals tab finds
+allowances, and for the same reason: no hosted NFT API covers your `anvil` instance or your
+private fork.
+
+- **Discovery** is a chunked, cancellable `eth_getLogs` sweep of your configured RPC for
+  transfers *into* the active account, then a live `ownerOf` / `balanceOf` so only what you
+  still hold is listed. ERC-20 and ERC-721 `Transfer` share one topic0 and are separated by
+  their topic count; ERC-1155 indexes `(operator, from, to)`, so the recipient is `topic3`.
+- **Add by contract address** is the reliable manual path - ownership is confirmed on chain
+  before anything is added, and manually added items survive a rescan.
+- **Artwork is rendered only when it is stored on chain.** A `tokenURI` that resolves to a
+  `data:` image is decoded locally and shown. An image hosted off chain (HTTP, IPFS, Arweave)
+  is **never fetched and never rewritten to a public gateway**: doing so would hand your
+  address and IP to a third-party host and would need a weaker extension CSP than this wallet
+  ships (`img-src 'self' data:`). Those items show their collection, token ID, metadata name
+  and a copyable URI behind a generated tile - no broken images, and no silently missing art.
+- Decoded on-chain art is never written to storage (the extension has no `unlimitedStorage`,
+  and a few on-chain SVGs would exhaust the quota); it is re-read on demand and cached only in
+  popup memory.
+
 ## Token approvals: a developer inspector for local chains and forks
 
-The **Approvals** tab (next to Tokens and Sites) lists every token approval the active account has granted on the active network, and revokes them.
+The **Approvals** tab (next to Tokens, NFTs and Sites) lists every token approval the active account has granted on the active network, and revokes them.
 
 It is deliberately built the way a fork demands.
 Public approval dashboards work by querying hosted indexers, and no indexer exists for your `anvil` instance or your private mainnet fork - so discovery here is a **chunked `eth_getLogs` sweep of the RPC you configured**, and nothing else.
@@ -168,6 +218,9 @@ Automated Chrome runners do not reliably load unpacked MV3 extensions, so this b
 9. Submit the example `eth_sendTransaction`, approve the extension window, and confirm the returned hash/receipt on Anvil. Repeat once with explicit `gasPrice` to cover legacy signing; the default path covers EIP-1559.
 10. Exercise `personal_sign`, `eth_signTypedData_v4`, `wallet_addEthereumChain`, `wallet_switchEthereumChain`, and `wallet_watchAsset`; approve each request and verify the result in the popup/dapp. Confirm each approval screen names the chain ID and RPC URL it is about to use.
 11. From **Approvals**, scan the fork (start with **Whole chain** on a short local chain, or the fork-point default on a fork). Grant an unlimited ERC-20 approval and an NFT `setApprovalForAll` beforehand, confirm both appear with the `UNLIMITED` / `All items` flags, revoke them, and confirm `cast call` reports `allowance() == 0` and `isApprovedForAll() == false` against the same RPC.
+12. **Send** the native coin to a second account and confirm both balances move by the expected amounts (`cast balance`), then send an ERC-20 - use a **6-decimal** token, since 18 decimals hides a scaling mistake - and confirm `balanceOf` moved by the exact base-unit figure. Check that an amount with more decimal places than the token holds is refused, and that an amount larger than the balance is refused with the most-you-can-send figure rather than reaching the review card.
+13. From **NFTs**, mint an ERC-721 and an ERC-1155 to the account, scan, and confirm both appear with live balances and that an item you transfer away disappears on rescan. Transfer one item from the tab and confirm `ownerOf` changed. Confirm a collection whose art is off chain shows its metadata and URI rather than a broken image, and that no `http(s)` image request appears in the network log.
+14. Drive the approval screens from the smoke dapp: confirm a decodable ERC-20 `transfer` shows a method name, named parameters and the amount in token units; an unknown selector is labelled undecoded with its raw calldata; a `personal_sign` of readable text renders as text and of binary bytes renders as hex; and `eth_signTypedData_v4` shows the domain and message fields.
 
 Record the Chrome version, fork command (with secrets removed), transaction hashes, and screenshots for the release review.
 
