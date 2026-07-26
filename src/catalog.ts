@@ -64,6 +64,37 @@ export const TOKEN_CATALOG: CatalogToken[] = [
   { key: 'steth', chainId: '0x1', address: '0xae7ab96520DE3A18E5e111B5EaAb095312D7fE84', symbol: 'stETH', name: 'Lido Staked Ether', decimals: 18, logo: 'logos/tokens/steth.svg' },
 ];
 
+// Spender labels for the approvals inspector. This list is deliberately tiny and holds
+// only canonical, universally published contract addresses (verifiable by their EIP-55
+// checksum and any block explorer). Labels are never guessed or inferred: an approval to
+// an address that is not in here shows its raw address, exactly as granted. Addresses are
+// matched on any chain because these deployments are address-identical across chains
+// (Permit2, by CREATE2) or are being inspected on a fork of the chain they live on.
+export interface KnownSpender {
+  address: Hex;
+  label: string;
+}
+
+export const KNOWN_SPENDERS: KnownSpender[] = [
+  { address: '0x000000000022D473030F116dDEE9F6B43aC78BA3', label: 'Uniswap Permit2' },
+  { address: '0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D', label: 'Uniswap V2 Router 02' },
+  { address: '0xE592427A0AEce92De3Edee1F18E0157C05861564', label: 'Uniswap V3 SwapRouter' },
+  { address: '0xDef1C0ded9bec7F1a1670819833240f027b25EfF', label: '0x Exchange Proxy' },
+];
+
+/**
+ * A label for a spender address, or undefined when it is unknown - in which case the UI
+ * must show the raw address rather than inventing a name. Catalog tokens are labelled too,
+ * since a token contract appearing as a spender is worth naming (e.g. WETH).
+ */
+export function knownSpenderLabel(address: string): string | undefined {
+  const needle = address.toLowerCase();
+  const known = KNOWN_SPENDERS.find((entry) => entry.address.toLowerCase() === needle);
+  if (known) return known.label;
+  const token = TOKEN_CATALOG.find((entry) => entry.address.toLowerCase() === needle);
+  return token ? `${token.symbol} token contract` : undefined;
+}
+
 export function catalogTokensForChain(chainId: string): CatalogToken[] {
   return TOKEN_CATALOG.filter((token) => token.chainId.toLowerCase() === chainId.toLowerCase());
 }

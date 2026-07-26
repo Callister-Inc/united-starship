@@ -353,6 +353,71 @@ button.asset-row.add:hover { background: var(--panel-hi); }
 .asset-sym { font-size: 13px; font-weight: 750; }
 .asset-bal { margin-left: auto; font-size: 13px; font-weight: 700; white-space: nowrap; }
 
+/* --- approvals inspector (revoke.cash-style, fork-native) --------------- */
+.tabs.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.apr-controls { display: flex; align-items: flex-end; gap: 8px; margin: 2px 0 10px; }
+.apr-range { flex: 1; min-width: 0; font-size: 11px; }
+.apr-range select { padding: 8px 10px; font-size: 12px; }
+.apr-controls button { flex: none; white-space: nowrap; }
+
+.apr-summary { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.apr-summary .pill { font-size: 10.5px; padding: 3px 8px; }
+.pill.hazard { color: var(--hazard-ink); background: var(--hazard); box-shadow: none; font-weight: 750; }
+
+.apr-progress { margin: 12px 0 6px; }
+.apr-bar { height: 6px; border-radius: 999px; background: #0f141d; box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
+.apr-bar span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--hazard-2), var(--hazard)); transition: width .3s var(--ease); }
+.apr-progress p { margin: 7px 0 0; }
+
+.apr-list { display: grid; gap: 8px; }
+.apr-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px;
+  padding: 10px 11px 9px; border-radius: var(--radius);
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.apr-row.risky { box-shadow: inset 0 0 0 1px rgba(255, 196, 0, .45); }
+.apr-row.gone { opacity: .62; }
+.apr-pick { display: flex; align-items: flex-start; padding: 3px 8px 0 0; }
+.apr-pick input { width: auto; margin: 0; accent-color: var(--hazard); }
+.apr-body { display: grid; gap: 6px; min-width: 0; }
+.apr-head { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.apr-asset { display: grid; min-width: 0; }
+.apr-title { font-size: 13px; font-weight: 750; display: flex; align-items: center; gap: 5px; min-width: 0; }
+.apr-title .tag { margin-left: 0; }
+.apr-asset .address { font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.apr-value { margin-left: auto; text-align: right; font-size: 12.5px; font-weight: 750; white-space: nowrap; }
+.apr-value.unlimited { color: var(--hazard-ink); background: var(--hazard); padding: 3px 7px; border-radius: 7px; font-size: 10.5px; font-weight: 850; letter-spacing: .04em; }
+.apr-spender { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; font-size: 11px; }
+.apr-spender .dim { font-weight: 650; }
+.apr-spender .address { font-size: 11px; color: var(--text); }
+.tag.known { color: var(--text-2); }
+.tag.warn { color: #ffb3ae; background: var(--danger-ink); box-shadow: inset 0 0 0 1px rgba(255, 90, 82, .4); }
+.apr-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.apr-actions button { width: auto; }
+.apr-state { font-size: 10.5px; font-weight: 650; color: var(--text-2); }
+.apr-state.pending { color: var(--hazard); }
+.apr-state.ok { color: var(--ok); }
+.apr-state.bad { color: #ffb3ae; }
+.apr-meta { margin: 0; font-size: 10.5px; }
+
+.apr-confirm { border-color: rgba(255, 196, 0, .4); }
+.apr-calls { margin: 8px 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.apr-calls li { display: grid; gap: 2px; padding: 8px 9px; border-radius: 9px; background: #0a0e15; box-shadow: inset 0 0 0 1px var(--line); }
+.apr-calls .address { font-size: 11px; }
+.apr-confirm .row button { flex: 1; }
+
+.apr-batch {
+  position: sticky; bottom: 0; z-index: 5;
+  display: flex; align-items: center; gap: 8px;
+  margin: 10px -16px -20px; padding: 12px 16px 16px;
+  background: linear-gradient(180deg, transparent, var(--bg) 40%);
+  font-size: 12px; font-weight: 700;
+}
+.apr-batch button { width: auto; }
+.apr-batch button:last-child { margin-left: auto; }
+
 /* --- seed phrase grid (backup / confirm / reveal) ----------------------- */
 .seed-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin: 12px 0 2px; }
 .seed-grid.blurred { filter: blur(6px); cursor: pointer; user-select: none; }

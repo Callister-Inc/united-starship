@@ -1,6 +1,7 @@
 import type { AccountMeta, NetworkConfig, SitePermission, TokenConfig } from './shared';
 import { shortAddress } from './shared';
 import { NETWORK_CATALOG, TOKEN_CATALOG, catalogTokensForChain, type CatalogNetwork } from './catalog';
+import { formatAllowance, kindLabel, revokeCall, type ApprovalRow, type ApprovalScanRecord, type ApprovalTxState } from './approvals';
 
 type Hex = `0x${string}`;
 
@@ -24,15 +25,33 @@ type UiState = {
   accountBalances: Record<string, { raw: Hex; formatted: string } | null>;
 };
 
+type ApprovalsState = {
+  key: string;
+  owner: Hex;
+  chainId: Hex;
+  rpcUrl: string;
+  scanning: boolean;
+  busy: boolean;
+  record: ApprovalScanRecord | null;
+};
+
 const app = document.querySelector<HTMLElement>('#app')!;
 let state: UiState | null = null;
 
 // view routing
 let view: 'main' | 'create' | 'import' | 'reveal-seed' | 'reveal-key' = 'main';
-let tab: 'tokens' | 'sites' = 'tokens';
+let tab: 'tokens' | 'sites' | 'approvals' = 'tokens';
 let menu: 'none' | 'account' | 'network' = 'none';
 let feedback = '';
 let feedbackError = false;
+
+// approvals tab (fetched separately from GET_STATE: it must poll without re-reading balances)
+let approvals: ApprovalsState | null = null;
+let approvalsLoading = false;
+let approvalSelection = new Set<string>();
+let approvalRange = 'auto';
+let approvalConfirm: { ids: string[]; kind: 'revoke' } | null = null;
+let approvalPoll: ReturnType<typeof setTimeout> | null = null;
 
 // create-wallet flow (the seed is held only in this popup's memory until the final commit)
 type CreateFlow = { step: 1 | 2 | 3; wordCount: 12 | 24; passphrase: string; mnemonic: string; saved: boolean; quiz: number[] };
@@ -62,6 +81,9 @@ async function refresh(message = '') {
   try {
     state = await call<UiState>('GET_STATE');
     render();
+    // The approvals record is keyed by (chain, RPC, account), so any state change that can
+    // switch those has to re-read it.
+    if (view === 'main' && menu === 'none' && tab === 'approvals') void loadApprovals();
   } catch (error) {
     app.innerHTML = `<h1 class="center">Something went wrong</h1><div class="error">${escapeHtml(error instanceof Error ? error.message : error)}</div><button id="retry">Retry</button>`;
     document.querySelector('#retry')?.addEventListener('click', () => void refresh());
@@ -373,6 +395,177 @@ function sitesTab(current: UiState): string {
     <p class="muted">Connected sites follow your active account. Switching accounts updates what they see.</p>`;
 }
 
+// --- approvals tab -------------------------------------------------------
+
+const APPROVAL_RANGES: { value: string; label: string }[] = [
+  { value: 'auto', label: 'Auto (since fork point)' },
+  { value: '5000', label: 'Last 5,000 blocks' },
+  { value: '50000', label: 'Last 50,000 blocks' },
+  { value: '500000', label: 'Last 500,000 blocks' },
+  { value: 'all', label: 'Whole chain (from block 0)' },
+];
+
+function approvalRangeParams(): Record<string, unknown> {
+  if (approvalRange === 'auto') return {};
+  if (approvalRange === 'all') return { fromBlock: 0 };
+  return { lookback: Number(approvalRange) };
+}
+
+const num = (value: number) => value.toLocaleString();
+
+function scanProgressHtml(record: ApprovalScanRecord): string {
+  const blocks = record.totalBlocks > 0 ? Math.min(1, record.scannedBlocks / record.totalBlocks) : 1;
+  const percent = record.phase === 'logs' ? blocks * 90
+    : record.phase === 'confirm' ? 90 + (record.candidates > 0 ? (record.confirmed / record.candidates) * 8 : 8)
+      : 98;
+  const detail = record.phase === 'logs'
+    ? `Sweeping eth_getLogs · ${num(record.scannedBlocks)} / ${num(record.totalBlocks)} blocks · chunk ${num(record.chunkSize)}`
+    : record.phase === 'confirm'
+      ? `Confirming on chain · ${num(record.confirmed)} / ${num(record.candidates)} candidates`
+      : 'Reading token metadata…';
+  return `
+    <div class="apr-progress">
+      <div class="apr-bar"><span style="width:${percent.toFixed(1)}%"></span></div>
+      <p class="muted dim">${escapeHtml(detail)}</p>
+    </div>`;
+}
+
+function approvalTxHtml(tx?: ApprovalTxState): string {
+  if (!tx) return '';
+  if (tx.status === 'queued') return '<span class="apr-state">Queued…</span>';
+  if (tx.status === 'signing') return '<span class="apr-state">Signing…</span>';
+  if (tx.status === 'pending') return `<span class="apr-state pending">Pending ${escapeHtml(tx.hash ? shortAddress(tx.hash) : '')}</span>`;
+  if (tx.status === 'confirmed') return `<span class="apr-state ok">✓ ${tx.action === 'edit' ? 'Updated' : 'Revoked'} ${escapeHtml(tx.hash ? shortAddress(tx.hash) : '')}</span>`;
+  return `<span class="apr-state bad">${escapeHtml(tx.error ?? 'Failed')}</span>`;
+}
+
+function approvalRowHtml(row: ApprovalRow, current: UiState, tx?: ApprovalTxState): string {
+  const fungible = row.kind === 'erc20' || row.kind === 'permit2';
+  const inFlight = tx?.status === 'queued' || tx?.status === 'signing' || tx?.status === 'pending';
+  const value = formatAllowance(row);
+  const risky = !row.revoked && (row.unlimited || row.exceedsSupply);
+  const title = row.symbol || row.name || shortAddress(row.asset);
+  const expires = row.expiration ? new Date(row.expiration * 1000).toISOString().slice(0, 16).replace('T', ' ') : '';
+  return `
+    <div class="apr-row ${risky ? 'risky' : ''} ${row.revoked ? 'gone' : ''}">
+      <label class="apr-pick" title="Select for batch revoke">
+        <input type="checkbox" data-approval-select="${escapeHtml(row.id)}" ${approvalSelection.has(row.id) ? 'checked' : ''} ${row.revoked ? 'disabled' : ''} />
+      </label>
+      <div class="apr-body">
+        <div class="apr-head">
+          ${tokenIcon({ symbol: title, logo: row.logo }, 26)}
+          <span class="apr-asset">
+            <span class="apr-title">${escapeHtml(title)}<span class="tag">${escapeHtml(kindLabel(row))}</span></span>
+            <span class="address">${escapeHtml(shortAddress(row.asset))}${row.name && row.symbol ? ` · ${escapeHtml(row.name)}` : ''}</span>
+          </span>
+          <span class="apr-value ${row.unlimited && !row.revoked ? 'unlimited' : ''}">
+            ${row.revoked ? '0' : escapeHtml(value)}${fungible && row.symbol && !row.unlimited && !row.revoked ? ` <span class="dim">${escapeHtml(row.symbol)}</span>` : ''}
+          </span>
+        </div>
+        <div class="apr-spender">
+          <span class="dim">to</span>
+          <span class="address">${escapeHtml(shortAddress(row.spender))}</span>
+          ${row.spenderLabel ? `<span class="tag known">${escapeHtml(row.spenderLabel)}</span>` : ''}
+          ${row.spenderIsContract === false ? '<span class="tag warn">no code</span>' : ''}
+          ${row.exceedsSupply && !row.revoked ? '<span class="tag warn">≥ supply</span>' : ''}
+          ${expires ? `<span class="tag">expires ${escapeHtml(expires)}</span>` : ''}
+        </div>
+        <div class="apr-actions">
+          ${row.revoked
+            ? '<span class="apr-state ok">✓ No longer approved</span>'
+            : `<button class="small danger" data-approval-revoke="${escapeHtml(row.id)}" ${inFlight ? 'disabled' : ''}>Revoke</button>
+               ${fungible ? `<button class="small secondary" data-approval-edit="${escapeHtml(row.id)}" ${inFlight ? 'disabled' : ''}>Edit</button>` : ''}
+               <button class="small secondary" data-approval-refresh="${escapeHtml(row.id)}" ${inFlight ? 'disabled' : ''}>Re-read</button>`}
+          ${approvalTxHtml(tx)}
+        </div>
+        <p class="muted dim apr-meta">Granted at block ${num(row.lastBlock)} · ${escapeHtml(current.activeNetwork.name)}</p>
+      </div>
+    </div>`;
+}
+
+function approvalConfirmHtml(record: ApprovalScanRecord, current: UiState): string {
+  if (!approvalConfirm) return '';
+  const rows = approvalConfirm.ids.map((id) => record.rows.find((row) => row.id === id)).filter((row): row is ApprovalRow => Boolean(row));
+  if (!rows.length) return '';
+  return `
+    <div class="card apr-confirm">
+      <strong>Revoke ${rows.length} approval${rows.length === 1 ? '' : 's'}?</strong>
+      <ul class="apr-calls">
+        ${rows.map((row) => {
+          const call = revokeCall(row);
+          return `<li><span class="address">${escapeHtml(call.summary.replace(row.spender, shortAddress(row.spender)))}</span><span class="address dim">to ${escapeHtml(shortAddress(call.to))} · ${escapeHtml(call.data.slice(0, 10))}…</span></li>`;
+        }).join('')}
+      </ul>
+      <p class="muted dim">Signed by ${escapeHtml(current.keyring.active?.name ?? 'the active account')} and sent to ${escapeHtml(current.activeNetwork.rpcUrl)}. One transaction per approval, in order - there is no batching contract.</p>
+      <div class="row">
+        <button class="small secondary" id="approval-confirm-cancel">Cancel</button>
+        <button class="small danger" id="approval-confirm-go">Sign and send</button>
+      </div>
+    </div>`;
+}
+
+function approvalsTab(current: UiState): string {
+  const info = approvals;
+  const record = info?.record ?? null;
+  const scanning = Boolean(info?.scanning) || record?.status === 'scanning';
+  const rows = record?.rows ?? [];
+  const live = rows.filter((row) => !row.revoked);
+  const unlimitedCount = live.filter((row) => row.unlimited).length;
+  const controls = `
+    <div class="apr-controls">
+      <label class="apr-range">Blocks to scan
+        <select id="approval-range" ${scanning ? 'disabled' : ''}>
+          ${APPROVAL_RANGES.map((option) => `<option value="${option.value}" ${approvalRange === option.value ? 'selected' : ''}>${escapeHtml(option.label)}</option>`).join('')}
+        </select>
+      </label>
+      ${scanning
+        ? '<button class="small secondary" id="approval-cancel">Cancel scan</button>'
+        : `<button class="small" id="approval-scan">${record ? 'Rescan' : 'Scan approvals'}</button>`}
+    </div>`;
+
+  if (!info) return `<h2>Token approvals</h2><p class="muted">${approvalsLoading ? 'Loading…' : 'Unavailable.'}</p>`;
+
+  const summary = record ? `
+    <div class="apr-summary">
+      <span class="pill mono">blocks ${num(record.fromBlock)}–${num(record.toBlock)}</span>
+      <span class="pill">${num(live.length)} live</span>
+      ${unlimitedCount ? `<span class="pill hazard">${num(unlimitedCount)} unlimited</span>` : ''}
+      ${record.forkBlock ? `<span class="pill mono">fork @ ${num(record.forkBlock)}</span>` : ''}
+    </div>` : '';
+
+  const statusLine = !record ? ''
+    : record.status === 'error' ? `<div class="error">Scan failed: ${escapeHtml(record.error ?? 'unknown error')}</div>`
+      : record.status === 'interrupted' ? `<div class="error">The scan stopped when the service worker was evicted at block ${num(record.cursor)}. Rescan to finish it.</div>`
+        : record.status === 'cancelled' ? '<p class="muted dim">Scan cancelled - results below are partial.</p>'
+          : '';
+
+  const body = !record
+    ? `<p class="muted">Nothing scanned yet on this network. A scan sweeps <span class="address">eth_getLogs</span> on your configured RPC for approvals granted by this account, then re-reads each one on chain.</p>`
+    : scanning
+      ? scanProgressHtml(record)
+      : rows.length
+        ? `<div class="apr-list">${rows.map((row) => approvalRowHtml(row, current, record.txs.find((tx) => tx.id === row.id))).join('')}</div>`
+        : `<p class="muted">No live approvals found in blocks ${num(record.fromBlock)}–${num(record.toBlock)}. Widen the range if you expect older ones.</p>`;
+
+  const batch = approvalSelection.size ? `
+    <div class="apr-batch">
+      <span>${num(approvalSelection.size)} selected</span>
+      <button class="small secondary" id="approval-selection-clear">Clear</button>
+      <button class="small danger" id="approval-revoke-selected">Revoke ${num(approvalSelection.size)}</button>
+    </div>` : '';
+
+  return `
+    <h2>Token approvals</h2>
+    ${controls}
+    ${summary}
+    ${statusLine}
+    ${record ? approvalConfirmHtml(record, current) : ''}
+    ${body}
+    ${batch}
+    ${scanning && record ? `<p class="muted dim">Scanning runs in the background - you can close the popup and come back.</p>` : ''}
+    <p class="muted dim">Discovery reads only your configured RPC (<span class="address">${escapeHtml(current.activeNetwork.rpcUrl)}</span>) - no indexer, no hosted API - and every allowance shown is re-read from chain. This is a <b>developer inspector, not a security product</b>: it checks no exploit, phishing, or scam database and makes no judgement about whether a spender is safe.</p>`;
+}
+
 function walletView(current: UiState): string {
   const active = current.keyring.active;
   const bal = current.nativeBalance;
@@ -391,10 +584,11 @@ function walletView(current: UiState): string {
       ${bal ? `<div class="balance">${fmtBalance(bal.formatted)}<span class="sym">${escapeHtml(current.activeNetwork.symbol)}</span></div>` : `<div class="balance rpc-down">RPC unavailable</div>`}
       <p class="muted">Live from <span class="address">${escapeHtml(current.activeNetwork.rpcUrl)}</span> · every cheat RPC (anvil_*, hardhat_*, tenderly_*) is forwarded verbatim.</p>
     </div>
-    <nav class="tabs two">
-      ${(['tokens', 'sites'] as const).map((name) => `<button data-tab="${name}" class="${tab === name ? 'active' : ''}">${name[0]!.toUpperCase()}${name.slice(1)}</button>`).join('')}
+    <nav class="tabs three">
+      ${([['tokens', 'Tokens'], ['sites', 'Sites'], ['approvals', 'Approvals']] as const)
+        .map(([name, label]) => `<button data-tab="${name}" class="${tab === name ? 'active' : ''}">${label}</button>`).join('')}
     </nav>
-    <div class="tab-body">${tab === 'tokens' ? tokensTab(current) : sitesTab(current)}</div>`;
+    <div class="tab-body">${tab === 'tokens' ? tokensTab(current) : tab === 'sites' ? sitesTab(current) : approvalsTab(current)}</div>`;
 }
 
 // --- render + bind -------------------------------------------------------
@@ -564,9 +758,105 @@ function bindNetworkMenu() {
   onSubmit('#network-form', async (values) => { const network = await call<{ id: string }>('NETWORK_ADD', values); await call('NETWORK_SWITCH', { id: network.id }); menu = 'none'; await refresh('Network added and selected.'); });
 }
 
+// --- approvals: load, poll, act ------------------------------------------
+
+function stopApprovalPoll() {
+  if (approvalPoll !== null) {
+    clearTimeout(approvalPoll);
+    approvalPoll = null;
+  }
+}
+
+/**
+ * Approvals state is fetched on its own (never through GET_STATE) because it is polled
+ * while a scan or a revoke runs, and GET_STATE would re-read balances from the RPC every
+ * tick. APPROVALS_STATE only touches chrome.storage.
+ */
+async function loadApprovals(): Promise<void> {
+  stopApprovalPoll();
+  if (view !== 'main' || menu !== 'none' || tab !== 'approvals') return;
+  approvalsLoading = true;
+  try {
+    approvals = await call<ApprovalsState>('APPROVALS_STATE');
+    const selectable = new Set((approvals.record?.rows ?? []).filter((row) => !row.revoked).map((row) => row.id));
+    approvalSelection = new Set([...approvalSelection].filter((id) => selectable.has(id)));
+  } catch (error) {
+    setFeedback(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    approvalsLoading = false;
+  }
+  render();
+  // Keep polling only while the worker is actually doing something; every tx state change
+  // happens inside a busy run, so `scanning || busy` covers all of it.
+  if (approvals?.scanning || approvals?.busy) approvalPoll = setTimeout(() => void loadApprovals(), 800);
+}
+
+async function startApprovalScan(): Promise<void> {
+  approvalSelection.clear();
+  approvalConfirm = null;
+  setFeedback('');
+  try {
+    await call('APPROVALS_SCAN', approvalRangeParams());
+  } catch (error) {
+    setFeedback(error instanceof Error ? error.message : String(error), true);
+  }
+  await loadApprovals();
+}
+
+async function submitApprovalRevoke(): Promise<void> {
+  const ids = approvalConfirm?.ids ?? [];
+  approvalConfirm = null;
+  if (!ids.length) return render();
+  try {
+    await call('APPROVALS_REVOKE', { ids });
+    setFeedback(`Revoking ${ids.length} approval${ids.length === 1 ? '' : 's'} - one transaction each.`);
+    approvalSelection.clear();
+  } catch (error) {
+    setFeedback(error instanceof Error ? error.message : String(error), true);
+  }
+  await loadApprovals();
+}
+
+function bindApprovals() {
+  if (tab !== 'approvals') return;
+  const range = document.querySelector<HTMLSelectElement>('#approval-range');
+  range?.addEventListener('change', () => { approvalRange = range.value; render(); });
+  onClick('#approval-scan', () => void startApprovalScan());
+  onClick('#approval-cancel', () => void call('APPROVALS_CANCEL').then(() => loadApprovals()).catch((error: Error) => { setFeedback(error.message, true); render(); }));
+  onClick('#approval-selection-clear', () => { approvalSelection.clear(); render(); });
+  onClick('#approval-revoke-selected', () => { approvalConfirm = { ids: [...approvalSelection], kind: 'revoke' }; render(); });
+  onClick('#approval-confirm-cancel', () => { approvalConfirm = null; render(); });
+  onClick('#approval-confirm-go', () => void submitApprovalRevoke());
+  document.querySelectorAll<HTMLInputElement>('[data-approval-select]').forEach((box) => box.addEventListener('change', () => {
+    const id = box.dataset.approvalSelect ?? '';
+    if (box.checked) approvalSelection.add(id); else approvalSelection.delete(id);
+    render();
+  }));
+  onData('[data-approval-revoke]', (id) => { approvalConfirm = { ids: [id], kind: 'revoke' }; render(); return false; });
+  onData('[data-approval-refresh]', async (id) => { await call('APPROVALS_REFRESH', { id }); await loadApprovals(); return false; });
+  onData('[data-approval-edit]', async (id) => {
+    const row = approvals?.record?.rows.find((entry) => entry.id === id);
+    if (!row) return false;
+    const unit = row.symbol ?? shortAddress(row.asset);
+    const answer = prompt(`New allowance for ${unit}, in whole tokens (0 revokes it):`, row.unlimited ? '' : row.formatted ?? '');
+    if (answer === null) return false;
+    await call('APPROVALS_EDIT', { id, amount: answer.trim() });
+    setFeedback(`Setting the ${unit} allowance to ${answer.trim()}.`);
+    await loadApprovals();
+    return false;
+  });
+}
+
 function bindWallet() {
   if (view !== 'main' || !state?.keyring.unlocked || menu !== 'none') return;
-  document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((button) => button.addEventListener('click', () => { tab = button.dataset.tab as typeof tab; feedback = ''; render(); }));
+  document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((button) => button.addEventListener('click', () => {
+    tab = button.dataset.tab as typeof tab;
+    feedback = '';
+    stopApprovalPoll();
+    render();
+    if (tab === 'approvals') void loadApprovals();
+  }));
+  bindApprovals();
   onClick('#open-accounts', () => { menu = 'account'; feedback = ''; render(); });
   onClick('#open-networks', () => { menu = 'network'; feedback = ''; render(); });
   onClick('#copy-address', () => state?.keyring.address && void copy(state.keyring.address, 'Address copied.'));

@@ -1,6 +1,6 @@
 import { getAddress, isAddress } from 'viem';
 import { describe, expect, it } from 'vitest';
-import { NETWORK_CATALOG, TOKEN_CATALOG, catalogTokensForChain, networkLogoForChain } from '../src/catalog';
+import { KNOWN_SPENDERS, NETWORK_CATALOG, TOKEN_CATALOG, catalogTokensForChain, knownSpenderLabel, networkLogoForChain } from '../src/catalog';
 
 // Catalog logo paths are extension-root-relative; on disk they live under public/, which
 // scripts/build.mjs copies wholesale into dist/. Pulling them in as raw strings proves the
@@ -120,6 +120,20 @@ describe('token catalog', () => {
 
   it('bundles every token logo locally', () => {
     for (const token of TOKEN_CATALOG) expectBundledSvg(token.logo);
+  });
+
+  it('keeps the known-spender list small, unique, and checksummed', () => {
+    // The EIP-55 checksum is the integrity check on these hand-entered canonical addresses:
+    // a single mistyped nibble would fail it rather than silently mislabel a spender.
+    for (const spender of KNOWN_SPENDERS) {
+      expect(isAddress(spender.address)).toBe(true);
+      expect(getAddress(spender.address)).toBe(spender.address);
+      expect(spender.label.length).toBeGreaterThan(0);
+    }
+    const addresses = KNOWN_SPENDERS.map((entry) => entry.address.toLowerCase());
+    expect(new Set(addresses).size).toBe(addresses.length);
+    expect(knownSpenderLabel('0x000000000022D473030F116dDEE9F6B43aC78BA3')).toBe('Uniswap Permit2');
+    expect(knownSpenderLabel('0x0000000000000000000000000000000000000123')).toBeUndefined();
   });
 
   it('filters tokens by chain and finds catalog logos by chain', () => {

@@ -1,4 +1,4 @@
-import { formatEther, getAddress, isHex, stringToHex, type Hex } from 'viem';
+import { formatEther, getAddress, isHex, parseUnits, stringToHex, type Hex } from 'viem';
 import {
   DEFAULT_NETWORK,
   ProviderRpcError,
@@ -14,6 +14,21 @@ import {
 } from './shared';
 import { probeToken, readTokenBalance } from './token';
 import { classifyProviderMethod } from './provider-router';
+import { catalogTokensForChain } from './catalog';
+import {
+  DEFAULT_CHUNK_SIZE,
+  refreshRow,
+  resolveScanRange,
+  revokeCall,
+  scanApprovals,
+  setAllowanceCall,
+  type ApprovalCall,
+  type ApprovalRow,
+  type ApprovalScanRecord,
+  type ApprovalTxState,
+  type RpcFn,
+  type TokenHint,
+} from './approvals';
 import type { AccountMeta } from './shared';
 import type { AccountDescriptor, EncryptedVault } from './keyring';
 
@@ -303,6 +318,319 @@ async function addToken(input: Record<string, unknown>): Promise<TokenConfig> {
   return token;
 }
 
+// --- token approvals inspector -------------------------------------------
+// Discovery is a chunked eth_getLogs sweep of the *configured* RPC (no indexer, no hosted
+// API), so it works on a local chain or a private fork. The sweep runs detached from the
+// popup's request: it writes progress and rows into chrome.storage.local, and the popup
+// polls APPROVALS_STATE. That way closing the popup never kills a scan, and a
+// service-worker eviction mid-scan is visible as a stale heartbeat and resumable.
+
+const APPROVALS_KEPT_RECORDS = 6;
+const APPROVALS_STALE_MS = 25_000;
+const APPROVALS_WRITE_INTERVAL_MS = 400;
+const APPROVALS_RECEIPT_TIMEOUT_MS = 90_000;
+
+let activeScan: { key: string; cancelled: boolean } | null = null;
+let activeActions: string | null = null; // record key of an in-flight revoke/edit run
+
+function networkRpc(network: NetworkConfig): RpcFn {
+  return <T>(method: string, params: unknown[] = []): Promise<T> => rpcRequest<T>(network, method, params);
+}
+
+function approvalsKey(chainId: Hex, rpcUrl: string, owner: Hex): string {
+  return `${chainId}|${rpcUrl}|${owner.toLowerCase()}`;
+}
+
+function optionalNumber(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : undefined;
+}
+
+async function readApprovalRecords(): Promise<Record<string, ApprovalScanRecord>> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.approvals) as { approvalScans?: Record<string, ApprovalScanRecord> };
+  return stored.approvalScans ?? {};
+}
+
+async function saveApprovalRecord(record: ApprovalScanRecord): Promise<ApprovalScanRecord> {
+  const records = await readApprovalRecords();
+  records[record.key] = record;
+  // Bounded working set: the few most recently touched (chain, RPC, account) scans.
+  const kept = Object.values(records).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, APPROVALS_KEPT_RECORDS);
+  await chrome.storage.local.set({ [STORAGE_KEYS.approvals]: Object.fromEntries(kept.map((entry) => [entry.key, entry])) });
+  return record;
+}
+
+async function patchApprovalRecord(key: string, patch: (record: ApprovalScanRecord) => ApprovalScanRecord): Promise<ApprovalScanRecord | null> {
+  const records = await readApprovalRecords();
+  const record = records[key];
+  if (!record) return null;
+  return saveApprovalRecord({ ...patch(record), updatedAt: Date.now() });
+}
+
+async function approvalsContext() {
+  const state = await getState();
+  const status = await keyringStatus();
+  if (!status.address) throw new Error('Create or import an account first');
+  return { state, status, address: status.address, key: approvalsKey(state.activeNetwork.chainId, state.activeNetwork.rpcUrl, status.address) };
+}
+
+/**
+ * A fork's own history is short, so "scan since the fork point" is the sensible default.
+ * Anvil and Hardhat both report it; anything else falls back to a block lookback.
+ */
+async function detectForkBlock(network: NetworkConfig): Promise<number | undefined> {
+  const read = async (method: string, pick: (result: any) => unknown): Promise<number | undefined> => {
+    try {
+      const value = pick(await rpcRequest<any>(network, method));
+      if (value === undefined || value === null) return undefined;
+      const parsed = Number(BigInt(value as string | number));
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  return (await read('anvil_nodeInfo', (result) => result?.forkConfig?.forkBlockNumber))
+    ?? (await read('hardhat_metadata', (result) => result?.forkedNetwork?.forkBlockNumber));
+}
+
+// Known metadata (bundled catalog first, the user's own watched tokens last so their
+// symbol/decimals win) so familiar assets cost no extra eth_calls during a scan.
+function approvalHints(state: Awaited<ReturnType<typeof getState>>): TokenHint[] {
+  const catalog = catalogTokensForChain(state.activeNetwork.chainId).map((token) => ({
+    address: token.address, symbol: token.symbol, name: token.name, decimals: token.decimals, logo: token.logo,
+  }));
+  const watched = state.tokens.filter((token) => token.networkId === state.activeNetwork.id).map((token) => ({
+    address: token.address, symbol: token.symbol, name: token.name, decimals: token.decimals, logo: token.logo,
+  }));
+  return [...catalog, ...watched];
+}
+
+async function startApprovalScan(params: Record<string, unknown>): Promise<ApprovalScanRecord> {
+  const { state, address, key } = await approvalsContext();
+  if (activeScan) activeScan.cancelled = true; // one scan at a time; the newest request wins
+  const network = state.activeNetwork;
+  const latest = Number(BigInt(await rpcRequest<Hex>(network, 'eth_blockNumber')));
+  const forkBlock = await detectForkBlock(network);
+  const range = resolveScanRange({ latest, forkBlock, fromBlock: optionalNumber(params.fromBlock), lookback: optionalNumber(params.lookback) });
+  const chunkSize = optionalNumber(params.chunkSize) ?? DEFAULT_CHUNK_SIZE;
+  const previous = (await readApprovalRecords())[key];
+  const now = Date.now();
+  const record: ApprovalScanRecord = {
+    key,
+    chainId: network.chainId,
+    rpcUrl: network.rpcUrl,
+    owner: address,
+    status: 'scanning',
+    phase: 'logs',
+    fromBlock: range.from,
+    toBlock: range.to,
+    cursor: range.from,
+    scannedBlocks: 0,
+    totalBlocks: Math.max(0, range.to - range.from + 1),
+    chunkSize,
+    candidates: 0,
+    confirmed: 0,
+    rows: previous?.rows ?? [], // keep the last result on screen while the rescan runs
+    startedAt: now,
+    updatedAt: now,
+    txs: [],
+    ...(forkBlock === undefined ? {} : { forkBlock }),
+  };
+  await saveApprovalRecord(record);
+  const scan = { key, cancelled: false };
+  activeScan = scan;
+  // Detached on purpose: the popup gets the initial record straight away and polls for
+  // progress, so a long sweep never blocks (or dies with) the popup.
+  void runApprovalScan(scan, record, state, address, chunkSize);
+  return record;
+}
+
+async function runApprovalScan(
+  scan: { key: string; cancelled: boolean },
+  initial: ApprovalScanRecord,
+  state: Awaited<ReturnType<typeof getState>>,
+  address: Hex,
+  chunkSize: number,
+): Promise<void> {
+  let record = initial;
+  let lastWrite = 0;
+  try {
+    const result = await scanApprovals({
+      rpc: networkRpc(state.activeNetwork),
+      owner: address,
+      fromBlock: initial.fromBlock,
+      toBlock: initial.toBlock,
+      chunkSize,
+      hints: approvalHints(state),
+      shouldCancel: () => scan.cancelled,
+      onProgress: async (progress) => {
+        record = {
+          ...record,
+          phase: progress.phase,
+          cursor: progress.cursor,
+          scannedBlocks: progress.scannedBlocks,
+          totalBlocks: progress.totalBlocks,
+          chunkSize: progress.chunkSize,
+          candidates: progress.candidates,
+          confirmed: progress.confirmed,
+          updatedAt: Date.now(),
+        };
+        if (Date.now() - lastWrite < APPROVALS_WRITE_INTERVAL_MS) return;
+        lastWrite = Date.now();
+        await saveApprovalRecord(record);
+      },
+    });
+    const cancelled = scan.cancelled || result.cancelled;
+    record = {
+      ...record,
+      status: cancelled ? 'cancelled' : 'done',
+      rows: cancelled ? record.rows : result.rows,
+      candidates: result.candidates,
+      cursor: result.scannedTo + 1,
+      updatedAt: Date.now(),
+      finishedAt: Date.now(),
+    };
+  } catch (error) {
+    record = {
+      ...record,
+      status: 'error',
+      error: error instanceof Error ? error.message : String(error),
+      updatedAt: Date.now(),
+      finishedAt: Date.now(),
+    };
+  } finally {
+    if (activeScan === scan) activeScan = null;
+  }
+  await saveApprovalRecord(record);
+}
+
+async function cancelApprovalScan(): Promise<ApprovalScanRecord | null> {
+  const { key } = await approvalsContext();
+  if (activeScan?.key === key) activeScan.cancelled = true;
+  return patchApprovalRecord(key, (record) => record.status === 'scanning'
+    ? { ...record, status: 'cancelled', finishedAt: Date.now() }
+    : record);
+}
+
+async function approvalsState() {
+  const { state, address, key } = await approvalsContext();
+  // Read the in-flight flags *before* the record: the popup stops polling when both are
+  // false, so they must never be observed as idle while a later write is still coming.
+  const scanning = activeScan?.key === key;
+  const busy = activeActions === key;
+  let record = (await readApprovalRecords())[key] ?? null;
+  // A scan marked running with no live runner and a stale heartbeat means the service
+  // worker was evicted mid-sweep. Say so, and let the user resume from the cursor.
+  if (record && record.status === 'scanning' && !scanning && Date.now() - record.updatedAt > APPROVALS_STALE_MS) {
+    record = await patchApprovalRecord(key, (current) => ({ ...current, status: 'interrupted' }));
+  }
+  return {
+    key,
+    owner: address,
+    chainId: state.activeNetwork.chainId,
+    rpcUrl: state.activeNetwork.rpcUrl,
+    scanning,
+    busy,
+    record,
+  };
+}
+
+async function sendApprovalCall(network: NetworkConfig, address: Hex, call: ApprovalCall): Promise<Hex> {
+  const transaction = await prepareTransaction(network, { to: call.to, data: call.data }, address);
+  const { raw } = await keyring<{ raw: Hex }>('SIGN_TRANSACTION', { address, transaction: serializeTransaction(transaction) });
+  return rpcRequest<Hex>(network, 'eth_sendRawTransaction', [raw]);
+}
+
+async function waitForReceipt(network: NetworkConfig, hash: Hex): Promise<{ status?: Hex } | null> {
+  const deadline = Date.now() + APPROVALS_RECEIPT_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const receipt = await rpcRequest<{ status?: Hex } | null>(network, 'eth_getTransactionReceipt', [hash]).catch(() => null);
+    if (receipt) return receipt;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+  }
+  return null;
+}
+
+function allowanceAmount(row: ApprovalRow, amount: string): bigint {
+  const text = amount.trim();
+  if (!/^\d+(\.\d+)?$/.test(text)) throw new Error('Enter the new allowance as a plain number of tokens');
+  return parseUnits(text, row.decimals ?? 0);
+}
+
+async function updateApprovalTx(key: string, tx: ApprovalTxState): Promise<void> {
+  await patchApprovalRecord(key, (record) => ({ ...record, txs: [...record.txs.filter((entry) => entry.id !== tx.id), tx] }));
+}
+
+/**
+ * Revoke (or set) approvals with the active account: a plain `approve(spender, 0)` /
+ * `setApprovalForAll(operator, false)` / `Permit2.approve(..., 0, 0)` signed by the
+ * keyring and sent through the configured RPC. Sequential, one transaction per row - no
+ * batching contract - and each row is re-read from chain once its transaction mines.
+ */
+async function startApprovalActions(ids: string[], amount?: string): Promise<ApprovalScanRecord | null> {
+  const { state, status, address, key } = await approvalsContext();
+  if (!status.unlocked) throw new ProviderRpcError(4100, 'Unlock the wallet to change approvals');
+  if (activeActions) throw new Error('An approval transaction is already in flight');
+  const records = await readApprovalRecords();
+  const record = records[key];
+  if (!record) throw new Error('Scan for approvals first');
+  const targets = ids.filter((id) => record.rows.some((row) => row.id === id));
+  if (!targets.length) throw new Error('Nothing selected to revoke');
+  const action: ApprovalTxState['action'] = amount === undefined ? 'revoke' : 'edit';
+  const queued: ApprovalTxState[] = targets.map((id) => ({ id, action, status: 'queued', updatedAt: Date.now() }));
+  const withQueue = await saveApprovalRecord({
+    ...record,
+    txs: [...record.txs.filter((entry) => !targets.includes(entry.id)), ...queued],
+    updatedAt: Date.now(),
+  });
+  activeActions = key;
+  void runApprovalActions(key, targets, state, address, amount).finally(() => { if (activeActions === key) activeActions = null; });
+  return withQueue;
+}
+
+async function runApprovalActions(
+  key: string,
+  ids: string[],
+  state: Awaited<ReturnType<typeof getState>>,
+  address: Hex,
+  amount?: string,
+): Promise<void> {
+  const action: ApprovalTxState['action'] = amount === undefined ? 'revoke' : 'edit';
+  for (const id of ids) {
+    const row = (await readApprovalRecords())[key]?.rows.find((entry) => entry.id === id);
+    if (!row) continue;
+    await updateApprovalTx(key, { id, action, status: 'signing', updatedAt: Date.now() });
+    try {
+      const call = amount === undefined ? revokeCall(row) : setAllowanceCall(row, allowanceAmount(row, amount));
+      const hash = await sendApprovalCall(state.activeNetwork, address, call);
+      await updateApprovalTx(key, { id, action, status: 'pending', hash, updatedAt: Date.now() });
+      const receipt = await waitForReceipt(state.activeNetwork, hash);
+      if (receipt?.status !== undefined && BigInt(receipt.status) === 0n) throw new Error('The transaction reverted on chain');
+      const refreshed = await refreshRow(networkRpc(state.activeNetwork), address, row);
+      await patchApprovalRecord(key, (current) => ({ ...current, rows: current.rows.map((entry) => entry.id === id ? refreshed : entry) }));
+      await updateApprovalTx(key, {
+        id,
+        action,
+        status: receipt ? 'confirmed' : 'pending',
+        hash,
+        updatedAt: Date.now(),
+        ...(receipt ? {} : { error: 'Still pending - rescan once it mines' }),
+      });
+    } catch (error) {
+      await updateApprovalTx(key, { id, action, status: 'failed', error: error instanceof Error ? error.message : String(error), updatedAt: Date.now() });
+    }
+  }
+}
+
+async function refreshApprovalRow(id: string): Promise<ApprovalScanRecord | null> {
+  const { state, address, key } = await approvalsContext();
+  const row = (await readApprovalRecords())[key]?.rows.find((entry) => entry.id === id);
+  if (!row) return null;
+  const refreshed = await refreshRow(networkRpc(state.activeNetwork), address, row);
+  return patchApprovalRecord(key, (current) => ({ ...current, rows: current.rows.map((entry) => entry.id === id ? refreshed : entry) }));
+}
+
 async function handleProvider(method: string, params: unknown[], origin: string, tabId?: number): Promise<unknown> {
   const state = await getState();
   const status = await keyringStatus();
@@ -537,6 +865,15 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
       await chrome.storage.local.set({ [STORAGE_KEYS.tokens]: tokens.filter((entry) => entry.id !== params.id) });
       return null;
     }
+    // Approvals inspector. The popup polls APPROVALS_STATE (storage-only, no RPC) while a
+    // scan or a revoke is in flight; SCAN and REVOKE/EDIT return immediately.
+    case 'APPROVALS_STATE': return approvalsState();
+    case 'APPROVALS_SCAN': return startApprovalScan(params);
+    case 'APPROVALS_CANCEL': return cancelApprovalScan();
+    case 'APPROVALS_REVOKE': return startApprovalActions(Array.isArray(params.ids) ? params.ids.map(String) : []);
+    case 'APPROVALS_EDIT': return startApprovalActions([String(params.id)], String(params.amount ?? ''));
+    case 'APPROVALS_REFRESH': return refreshApprovalRow(String(params.id));
+
     case 'PERMISSION_REVOKE': {
       const { permissions } = await getState();
       const revoked = permissions.find((entry) => entry.origin === params.origin);
