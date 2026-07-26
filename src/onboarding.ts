@@ -30,8 +30,8 @@ const headHtml = `
 const featsHtml = `
   <div class="ob-feats">
     <div class="card"><div class="ico">🔑</div><h3>HD wallet, many accounts</h3><p>A BIP-39 Secret Recovery Phrase, add-account derivation, and import by seed or private key - encrypted on-device with AES-256-GCM.</p></div>
-    <div class="card"><div class="ico">🌐</div><h3>Networks &amp; tokens</h3><p>One-click common networks and tokens with logos, plus add any custom chain, fork RPC, or ERC-20. No allowlist.</p></div>
-    <div class="card"><div class="ico">🛠️</div><h3>Guardrail-free</h3><p>anvil_*, hardhat_*, tenderly_* and evm_* are forwarded verbatim to your RPC. No blocklists, no simulation, no telemetry.</p></div>
+    <div class="card"><div class="ico">🌐</div><h3>Networks &amp; tokens</h3><p>One-click common EVM networks and tokens with logos, plus any chain ID, any RPC, any ERC-20. No allowlist.</p></div>
+    <div class="card"><div class="ico">⚡</div><h3>Full control</h3><p>anvil_*, hardhat_*, tenderly_* and evm_* are forwarded verbatim to your RPC. No blocklists, no simulation, no telemetry.</p></div>
   </div>`;
 
 function startCard(): string {

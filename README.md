@@ -103,7 +103,7 @@ await uss.request({
 
 Fork chain 1 by adding a network whose chain ID is `1` and RPC URL is the fork endpoint. The balance shown by United Starship will still be the result of `eth_getBalance` from that endpoint. Add a forked ERC-20 from the Tokens tab; metadata probing and `balanceOf` also use that same endpoint.
 
-The blAIcos integration surface is standard and intentionally frictionless after one approval:
+The dapp integration surface is standard and intentionally frictionless after one approval:
 
 ```js
 await uss.request({
