@@ -186,15 +186,20 @@ function networkRequestHtml(pending: PendingApproval): string {
   const value = (pending.payload ?? {}) as Record<string, unknown>;
   const rpcUrls = Array.isArray(value.rpcUrls) ? value.rpcUrls : value.rpcUrl ? [value.rpcUrl] : [];
   const currency = value.nativeCurrency as { symbol?: unknown } | undefined;
+  // `wallet_switchEthereumChain` carries only a chainId, so there is no endpoint on this
+  // screen to point at - and the copy must not claim there is one.
+  const proposesEndpoint = rpcUrls.length > 0;
   return `
     <h2>What this site is asking for</h2>
     <div class="kv-list">
       ${value.chainName || value.name ? kv('Network', String(value.chainName ?? value.name)) : ''}
       ${value.chainId ? kv('Chain ID', String(value.chainId), true) : ''}
-      ${rpcUrls.length ? kv('RPC URL', String(rpcUrls[0]), true) : ''}
+      ${proposesEndpoint ? kv('RPC URL', String(rpcUrls[0]), true) : ''}
       ${currency?.symbol ? kv('Symbol', String(currency.symbol)) : ''}
     </div>
-    <p class="muted">This wallet keeps no network allowlist: it will use exactly the endpoint above. An RPC you do not recognise can lie to you about balances and simulate nothing - check it before approving.</p>
+    <p class="muted">${proposesEndpoint
+      ? 'This wallet keeps no network allowlist: approving adds this network and points it at exactly the endpoint above. An RPC you do not recognise can lie to you about balances and simulates nothing - check it before approving.'
+      : 'This asks to switch to a chain ID you have already configured. The endpoint it will use is the one you set for that network, which you can check in the network selector - this request does not propose one.'}</p>
     ${rawHtml('Raw request from the site', pending.payload)}`;
 }
 

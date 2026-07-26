@@ -212,11 +212,20 @@ async function savePermission(origin: string, account: Hex, tabId?: number): Pro
  * contract call never triggers speculative eth_calls. Every read is against the same RPC the
  * transaction is going to; nothing else is contacted.
  */
-async function buildTransactionPreview(network: NetworkConfig, from: Hex, input: unknown): Promise<TransactionPreview> {
+async function buildTransactionPreview(network: NetworkConfig, from: Hex, input: unknown): Promise<TransactionPreview | undefined> {
   const tx = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
-  const to = tx.to === undefined || tx.to === null || tx.to === '' ? undefined : getAddress(String(tx.to)) as Hex;
-  const data = ((tx.data ?? tx.input ?? '0x') as Hex);
-  const value: Hex = tx.value === undefined || tx.value === null ? '0x0' : `0x${BigInt(tx.value as string).toString(16)}`;
+  // A malformed request must still reach the approval screen, where the user can see the raw
+  // payload and reject it. Failing to build a preview is never a reason to refuse to ask.
+  let to: Hex | undefined;
+  let value: Hex;
+  let data: Hex;
+  try {
+    to = tx.to === undefined || tx.to === null || tx.to === '' ? undefined : getAddress(String(tx.to)) as Hex;
+    data = ((tx.data ?? tx.input ?? '0x') as Hex);
+    value = tx.value === undefined || tx.value === null ? '0x0' : `0x${BigInt(tx.value as string).toString(16)}`;
+  } catch {
+    return undefined;
+  }
   const preview: TransactionPreview = { from, value, data, nativeSymbol: network.symbol, ...(to ? { to } : {}) };
 
   const prepared = await prepareTransaction(network, input, from).catch((error: unknown) => {
@@ -855,6 +864,7 @@ async function runNftScan(
       ...current,
       status: cancelled ? 'cancelled' : 'done',
       items: cancelled ? current.items : result.items,
+      dropped: cancelled ? current.dropped : result.dropped,
       candidates: result.candidates,
       cursor: result.scannedTo + 1,
       scannedBlocks: cancelled ? current.scannedBlocks : current.totalBlocks,
@@ -1103,6 +1113,14 @@ async function sendQuote(params: Record<string, unknown>): Promise<SendQuote> {
     rpcRequest<Hex>(network, 'eth_getCode', [resolved.draft.to, 'latest']).catch(() => '0x' as Hex),
   ]);
 
+  // Balance checks come BEFORE the estimate for non-native assets: the node would revert the
+  // estimate with its own wording ("ERC1155: insufficient balance for transfer"), and the
+  // wallet can say the same thing with the numbers the user needs.
+  if (resolved.draft.kind !== 'native' && resolved.amountBase > assetBalance) {
+    const held = resolved.draft.kind === 'erc20' ? formatAmount(assetBalance, resolved.decimals) : assetBalance.toString(10);
+    throw new Error(`Not enough ${resolved.symbol}. This account holds ${held}, and the transfer would move ${resolved.amountText}.`);
+  }
+
   // Estimate the real call first. If that fails only because the value does not fit, a
   // zero-value estimate still yields honest gas and fee numbers, which turn "execution
   // reverted" into a number the user can act on.
@@ -1132,10 +1150,6 @@ async function sendQuote(params: Record<string, unknown>): Promise<SendQuote> {
   // otherwise sail through the estimate and only fail at broadcast.
   if (resolved.draft.kind === 'native' && resolved.amountBase + feeWei > nativeBalance) {
     throw new Error(insufficientNativeMessage(network.symbol, nativeBalance, feeWei));
-  }
-  if (resolved.draft.kind !== 'native' && resolved.amountBase > assetBalance) {
-    const held = resolved.draft.kind === 'erc20' ? formatAmount(assetBalance, resolved.decimals) : assetBalance.toString(10);
-    throw new Error(`Not enough ${resolved.symbol}. This account holds ${held}, and the transfer would move ${resolved.amountText}.`);
   }
   if (resolved.draft.kind !== 'native' && feeWei > nativeBalance) {
     throw new Error(`This account does not hold enough ${network.symbol} to pay the fee: the ceiling is ${formatAmount(feeWei, NATIVE_DECIMALS)} ${network.symbol} and the balance is ${formatAmount(nativeBalance, NATIVE_DECIMALS)}.`);
@@ -1330,7 +1344,7 @@ async function handleProvider(method: string, params: unknown[], origin: string,
       requirePermission(origin, state.permissions, status.address);
       if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Wallet is locked');
       const preview = await buildTransactionPreview(state.activeNetwork, status.address, params[0]);
-      await requestApproval({ kind: 'transaction', origin, title: 'Sign and send transaction', payload: params[0], preview });
+      await requestApproval({ kind: 'transaction', origin, title: 'Sign and send transaction', payload: params[0], ...(preview ? { preview } : {}) });
       const transaction = await prepareTransaction(state.activeNetwork, params[0], status.address);
       const { raw } = await keyring<{ raw: Hex }>('SIGN_TRANSACTION', { address: status.address, transaction: serializeTransaction(transaction) });
       return rpcRequest(state.activeNetwork, 'eth_sendRawTransaction', [raw]);

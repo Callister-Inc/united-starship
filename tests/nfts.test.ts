@@ -428,6 +428,20 @@ describe('scanNfts', () => {
     expect(cancelled.items).toEqual([]);
   });
 
+  it('caps the items one record carries, and reports what it dropped', async () => {
+    const owners: Record<string, Hex> = {};
+    const logs: FakeLog[] = [];
+    for (let id = 1; id <= 12; id += 1) {
+      owners[String(id)] = OWNER;
+      logs.push(erc721TransferLog(NFT_A, ZERO, OWNER, BigInt(id), id));
+    }
+    const chain = chainWith({ logs, collections: { [NFT_A.toLowerCase()]: { standard: 'erc721', name: 'Starships', owners } } });
+    const { scanNfts: scan } = await import('../src/nfts');
+    const result = await scan({ rpc: fakeRpc(chain), owner: OWNER, fromBlock: 0, toBlock: 20, chunkSize: 50, metadataBudget: 0, maxItems: 5 });
+    expect(result.items).toHaveLength(5);
+    expect(result.dropped).toBe(7);
+  });
+
   it('bounds the per-token metadata reads rather than fanning out without limit', async () => {
     const owners: Record<string, Hex> = {};
     const uris: Record<string, string> = {};
@@ -442,6 +456,7 @@ describe('scanNfts', () => {
     expect(result.items).toHaveLength(8);
     expect(result.items.filter((item) => item.metadataName !== undefined)).toHaveLength(3);
     expect(result.items.filter((item) => item.art === 'unreadable')).toHaveLength(5);
+    expect(result.dropped).toBe(0);
   });
 });
 

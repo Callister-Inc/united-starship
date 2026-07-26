@@ -49,6 +49,8 @@ type SendForm = {
   tokenId?: string;
   /** Label for a fixed (NFT) asset the composer was opened on. */
   assetLabel?: string;
+  /** Held balance for an asset the token list does not carry (an NFT), in whole units. */
+  heldBalance?: string;
   to: string;
   amount: string;
   step: 'form' | 'review';
@@ -83,11 +85,13 @@ let nftsLoading = false;
 let nftRange = 'auto';
 let nftPoll: ReturnType<typeof setTimeout> | null = null;
 /**
- * On-chain art, fetched on demand and cached only in this popup's memory. `null` means
- * "asked, nothing renderable". Never written to storage: a few fully-on-chain SVGs would
- * exhaust chrome.storage.local, which has no unlimitedStorage permission here.
+ * On-chain art, fetched on demand and cached only in this popup's memory. Never written to
+ * storage: a few fully-on-chain SVGs would exhaust chrome.storage.local, which has no
+ * unlimitedStorage permission here. The reason is carried alongside the image so a failed
+ * read is never reported as one of the other outcomes.
  */
-const nftArt = new Map<string, string | null>();
+type NftArtResult = { image?: string; reason?: 'oversize' | 'empty' | 'error' };
+const nftArt = new Map<string, NftArtResult>();
 let nftArtInFlight = false;
 
 // send composer + the recent-send strip on the wallet view
@@ -425,10 +429,13 @@ function sendSymbol(current: UiState, form: SendForm): string {
 
 function sendBalanceText(current: UiState, form: SendForm): string {
   if (form.kind === 'native') return current.nativeBalance ? `${fmtBalance(current.nativeBalance.formatted)} ${current.activeNetwork.symbol}` : 'unavailable';
+  // An NFT is not in the watched-token list, so its held count comes from the tab that
+  // opened the composer; falling through to "unknown" would be wrong, not just unhelpful.
+  if (form.heldBalance !== undefined) return `${form.heldBalance} held`;
   const token = current.tokens.find((entry) => entry.networkId === current.activeNetworkId && entry.address.toLowerCase() === form.asset?.toLowerCase());
   const balance = token ? current.tokenBalances[token.id]?.formatted : undefined;
   if (balance !== undefined) return `${fmtBalance(balance)} ${token?.symbol ?? ''}`.trim();
-  return form.quote ? `${fmtBalance(form.quote.spendable)} ${form.quote.symbol}` : 'unknown';
+  return form.quote ? `${fmtBalance(form.quote.spendable)} ${form.quote.symbol}` : 'reading…';
 }
 
 function kv(label: string, value: string, mono = false): string {
@@ -587,7 +594,7 @@ function nftPlaceholder(item: NftItem): string {
 }
 
 function nftArtHtml(item: NftItem): string {
-  const art = nftArt.get(item.id);
+  const art = nftArt.get(item.id)?.image;
   // Belt and braces: only ever an on-chain `data:` image reaches an <img src>. The service
   // worker already refuses anything else; this repeats the check at the point of use.
   if (art && /^data:image\//i.test(art)) {
@@ -596,11 +603,15 @@ function nftArtHtml(item: NftItem): string {
   return nftPlaceholder(item);
 }
 
+/** Why a tile shows a placeholder. Each reason is the real one, never a stand-in. */
 function nftArtNote(item: NftItem): string {
-  if (item.art === 'data') return nftArt.get(item.id) === null ? '<span class="tag">art too large</span>' : '';
   if (item.art === 'remote') return '<span class="tag">art is off chain</span>';
   if (item.art === 'none') return '<span class="tag">no art</span>';
-  return '<span class="tag">no metadata</span>';
+  if (item.art === 'unreadable') return '<span class="tag">no metadata</span>';
+  const reason = nftArt.get(item.id)?.reason;
+  if (reason === 'oversize') return '<span class="tag">art too large</span>';
+  if (reason === 'error') return '<span class="tag warn">art could not be read</span>';
+  return '';
 }
 
 function nftCardHtml(item: NftItem): string {
@@ -672,9 +683,10 @@ function nftsTab(current: UiState): string {
         ? `<div class="nft-grid">${items.map(nftCardHtml).join('')}</div>`
         : `<p class="muted">No NFTs found${record.totalBlocks > 0 ? ` in blocks ${num(record.fromBlock)}–${num(record.toBlock)}` : ''}. Widen the range, or add a collection by address below.</p>`;
 
-  const budgetNote = items.length > 60
-    ? `<p class="muted dim">Metadata was read for the first 60 items; the rest list by collection and token ID.</p>`
-    : '';
+  const budgetNote = [
+    items.length > 60 ? 'Metadata was read for the first 60 items; the rest list by collection and token ID.' : '',
+    record?.dropped ? `${num(record.dropped)} further held item${record.dropped === 1 ? '' : 's'} are not listed - one scan keeps at most 400, to stay inside the extension's storage quota.` : '',
+  ].filter(Boolean).map((line) => `<p class="muted dim">${escapeHtml(line)}</p>`).join('');
 
   return `
     <h2>NFTs</h2>
@@ -1307,9 +1319,11 @@ async function loadNftArt(): Promise<void> {
     for (const item of pending) {
       try {
         const result = await call<{ image?: string; oversize?: boolean }>('NFTS_ART', { collection: item.collection, tokenId: item.tokenId, standard: item.standard });
-        nftArt.set(item.id, result.image ?? null);
+        nftArt.set(item.id, result.image
+          ? { image: result.image }
+          : { reason: result.oversize ? 'oversize' : 'empty' });
       } catch {
-        nftArt.set(item.id, null);
+        nftArt.set(item.id, { reason: 'error' });
       }
     }
   } finally {
@@ -1345,6 +1359,7 @@ function bindNfts() {
       asset: item.collection,
       tokenId: item.tokenId,
       assetLabel: item.collectionName ?? item.collectionSymbol ?? shortAddress(item.collection),
+      heldBalance: item.balance,
       amount: item.standard === 'erc1155' ? '1' : '',
     });
     return false;

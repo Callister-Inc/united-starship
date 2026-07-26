@@ -99,6 +99,8 @@ export interface NftScanRecord {
   candidates: number;
   confirmed: number;
   items: NftItem[];
+  /** Held items beyond MAX_ITEMS that this record does not carry. */
+  dropped?: number;
   error?: string;
   forkBlock?: number;
   startedAt: number;
@@ -111,6 +113,13 @@ const MIN_CHUNK_SIZE = 64;
 const CALL_CONCURRENCY = 8;
 /** Bound on items whose per-token metadata is read; the rest still list with id + collection. */
 export const METADATA_BUDGET = 60;
+/**
+ * Bound on items kept in one scan record. chrome.storage.local is ~10 MB with no
+ * `unlimitedStorage`, and a few of these records are retained at once, so an account holding
+ * thousands of items must not be able to fill it. Anything dropped is reported, never
+ * silently truncated.
+ */
+export const MAX_ITEMS = 400;
 /** Bound on a decoded data: URI we are willing to hand to the popup (never persisted). */
 export const MAX_ART_BYTES = 512 * 1024;
 /** Bound on a remote URI kept in storage. */
@@ -388,6 +397,8 @@ export interface NftScanOptions {
   /** Manually added items, re-confirmed alongside the discovered ones so they survive a rescan. */
   manual?: { collection: Hex; tokenId: string; standard: NftStandard }[];
   metadataBudget?: number;
+  /** Overrides MAX_ITEMS; the cap exists to keep one record inside the storage quota. */
+  maxItems?: number;
   onProgress?: (progress: NftScanProgress) => void | Promise<void>;
   shouldCancel?: () => boolean;
 }
@@ -397,6 +408,8 @@ export interface NftScanResult {
   cancelled: boolean;
   scannedTo: number;
   candidates: number;
+  /** How many held items were found beyond MAX_ITEMS and therefore not listed. */
+  dropped: number;
 }
 
 export async function sweepTransferLogs(options: NftScanOptions): Promise<{ candidates: Map<string, NftCandidate>; cancelled: boolean; scannedTo: number }> {
@@ -461,7 +474,7 @@ export async function scanNfts(options: NftScanOptions): Promise<NftScanResult> 
     if (!sweep.candidates.has(key)) sweep.candidates.set(key, { ...entry, block: 0 });
   }
   const candidates = [...sweep.candidates.values()];
-  if (sweep.cancelled) return { items: [], cancelled: true, scannedTo: sweep.scannedTo, candidates: candidates.length };
+  if (sweep.cancelled) return { items: [], cancelled: true, scannedTo: sweep.scannedTo, candidates: candidates.length, dropped: 0 };
 
   const totalBlocks = Math.max(0, options.toBlock - options.fromBlock + 1);
   const progressBase = {
@@ -481,8 +494,11 @@ export async function scanNfts(options: NftScanOptions): Promise<NftScanResult> 
     await options.onProgress?.({ ...progressBase, phase: 'confirm', confirmed });
     return live ? { candidate, balance: live.balance } : null;
   });
-  if (options.shouldCancel?.()) return { items: [], cancelled: true, scannedTo: sweep.scannedTo, candidates: candidates.length };
-  const alive = held.filter((entry): entry is { candidate: NftCandidate; balance: bigint } => entry !== null);
+  if (options.shouldCancel?.()) return { items: [], cancelled: true, scannedTo: sweep.scannedTo, candidates: candidates.length, dropped: 0 };
+  const allHeld = held.filter((entry): entry is { candidate: NftCandidate; balance: bigint } => entry !== null);
+  const cap = options.maxItems ?? MAX_ITEMS;
+  const dropped = Math.max(0, allHeld.length - cap);
+  const alive = allHeld.slice(0, cap);
 
   // Phase 3: collection metadata once per contract, token metadata within a budget.
   const collections = [...new Set(alive.map((entry) => entry.candidate.collection.toLowerCase()))];
@@ -529,7 +545,7 @@ export async function scanNfts(options: NftScanOptions): Promise<NftScanResult> 
     await options.onProgress?.({ ...progressBase, phase: 'metadata', confirmed });
   });
 
-  return { items: sortNftItems(items), cancelled: false, scannedTo: sweep.scannedTo, candidates: candidates.length };
+  return { items: sortNftItems(items), cancelled: false, scannedTo: sweep.scannedTo, candidates: candidates.length, dropped };
 }
 
 export function sortNftItems(items: NftItem[]): NftItem[] {
