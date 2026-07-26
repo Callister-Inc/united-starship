@@ -79,7 +79,7 @@ Under `prefers-reduced-motion: reduce` the field is not built at all.
 
 ## Lazy-loading and the WebGL fallback
 
-The mascot must never bloat the popup, the approval window, or the service worker. It is a **separate esbuild entry** (`dist/mascot.js`, ~520 KB / ~130 KB gzip - almost all of it three.js), loaded only when needed.
+The mascot must never bloat the popup, the approval window, or the service worker. It is a **separate esbuild entry** (`dist/mascot.js`, ~558 KB / ~143 KB gzip - almost all of it three.js), loaded only when needed.
 
 `src/onboarding.ts` decides:
 
@@ -118,7 +118,7 @@ Rebuild with `npm run build` and reload the extension.
 
 ### B. Import a real 3D model (glTF / GLB)
 
-For an authored model from Blender/MagicaVoxel, use three's `GLTFLoader` instead of `buildVoxels()`:
+For an authored model from Blender or any other DCC tool, use three's `GLTFLoader` instead of `buildShip()`:
 
 ```ts
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -138,7 +138,7 @@ Then:
 
 ## Bundle-size trade-offs (be honest)
 
-- `dist/mascot.js` is ~**520 KB** (~130 KB gzip); essentially all of it is three.js core + `RoomEnvironment` + `PMREMGenerator`.
+- `dist/mascot.js` is ~**558 KB** (~143 KB gzip); essentially all of it is three.js core + `RoomEnvironment` + `PMREMGenerator` + `ExtrudeGeometry`.
 - It is downloaded/parsed **only** on the onboarding/lock hero, **only** when WebGL is available and reduced-motion is off.
 - The always-loaded critical path is untouched: `popup.js` ~8 KB, `background.js` ~45 KB, `onboarding.js` ~4 KB (the loader, not three.js).
 - If you want to shrink it: import only the three.js classes you use (already the case), drop `RoomEnvironment`/`PMREMGenerator` and light the metal with a small hand-made env map, or ship the mascot only in the onboarding tab (it already is) and never in the popup (it already is not).

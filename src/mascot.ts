@@ -157,7 +157,7 @@ function buildShip(): { model: THREE.Group; parts: THREE.BufferGeometry[] } {
       (m) => { m.position.set(side * (TIP - SPAN - 0.75), 0.1, -5.2); });
 
     // tail fin, canted outward, set aft on the hull
-    add(plate(FIN, 0.42, 'fin', 0.12), hullMat, model, (m) => {
+    add(plate(FIN, 0.42, 'fin', 0.12), loMat, model, (m) => {
       m.position.set(side * 5.4, deckTop - 0.35, -1.2);
       m.rotation.z = side * 0.4; // canted well out, so the pair reads from above
     });
