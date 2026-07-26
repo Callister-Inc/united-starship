@@ -2,6 +2,22 @@ import { getAddress, isAddress } from 'viem';
 import { describe, expect, it } from 'vitest';
 import { NETWORK_CATALOG, TOKEN_CATALOG, catalogTokensForChain, networkLogoForChain } from '../src/catalog';
 
+// Catalog logo paths are extension-root-relative; on disk they live under public/, which
+// scripts/build.mjs copies wholesale into dist/. Pulling them in as raw strings proves the
+// file exists *and* that it is a self-contained SVG (MV3 CSP forbids remote images).
+const bundledLogos = import.meta.glob('../public/logos/**/*.svg', { eager: true, query: '?raw', import: 'default' });
+
+function expectBundledSvg(logo: string): void {
+  const source = bundledLogos[`../public/${logo}`];
+  expect(source, `missing bundled logo ${logo}`).toBeDefined();
+  expect(source).toMatch(/^<svg[^>]*viewBox="0 0 32 32"/);
+  // inline geometry only - no external reference of any kind (the xmlns namespace URI is
+  // a declaration, not a fetch, so only real references are checked)
+  expect(source).not.toMatch(/<(image|script|foreignObject|use)\b/);
+  expect(source).not.toMatch(/\b(?:xlink:)?(?:href|src)\s*=/i);
+  expect(source).not.toMatch(/url\(\s*['"]?https?:/i);
+}
+
 describe('network catalog', () => {
   it('has unique keys and chain IDs', () => {
     const keys = NETWORK_CATALOG.map((n) => n.key);
@@ -32,6 +48,34 @@ describe('network catalog', () => {
     expect(byChain['0xa86a']).toBeDefined(); // Avalanche
     expect(byChain['0xaa36a7']).toBeDefined(); // Sepolia
   });
+
+  it('ships Monad mainnet and testnet with their published parameters', () => {
+    const mainnet = NETWORK_CATALOG.find((n) => n.key === 'monad');
+    expect(mainnet).toMatchObject({
+      name: 'Monad Mainnet',
+      chainId: '0x8f', // 143
+      symbol: 'MON',
+      rpcUrl: 'https://rpc.monad.xyz',
+      explorer: 'https://monadvision.com',
+    });
+    expect(mainnet?.testnet).toBeUndefined();
+
+    const testnet = NETWORK_CATALOG.find((n) => n.key === 'monad-testnet');
+    expect(testnet).toMatchObject({
+      name: 'Monad Testnet',
+      chainId: '0x279f', // 10143
+      symbol: 'MON',
+      rpcUrl: 'https://testnet-rpc.monad.xyz',
+      testnet: true,
+    });
+
+    expect(Number(mainnet?.chainId)).toBe(143);
+    expect(Number(testnet?.chainId)).toBe(10143);
+  });
+
+  it('bundles every network logo locally', () => {
+    for (const network of NETWORK_CATALOG) expectBundledSvg(network.logo);
+  });
 });
 
 describe('token catalog', () => {
@@ -54,6 +98,28 @@ describe('token catalog', () => {
     expect(bySymbol.DAI).toMatchObject({ decimals: 18 });
     expect(bySymbol.WBTC).toMatchObject({ decimals: 8 });
     expect(bySymbol.WETH).toMatchObject({ decimals: 18 });
+  });
+
+  it('carries the verified 1INCH and Lido stETH mainnet contracts', () => {
+    const bySymbol = Object.fromEntries(TOKEN_CATALOG.map((t) => [t.symbol, t]));
+    expect(bySymbol['1INCH']).toMatchObject({
+      chainId: '0x1',
+      address: '0x111111111117dC0aa78b770fA6A738034120C302',
+      name: '1inch Network',
+      decimals: 18,
+      logo: 'logos/tokens/1inch.svg',
+    });
+    expect(bySymbol.stETH).toMatchObject({
+      chainId: '0x1',
+      address: '0xae7ab96520DE3A18E5e111B5EaAb095312D7fE84',
+      name: 'Lido Staked Ether',
+      decimals: 18,
+      logo: 'logos/tokens/steth.svg',
+    });
+  });
+
+  it('bundles every token logo locally', () => {
+    for (const token of TOKEN_CATALOG) expectBundledSvg(token.logo);
   });
 
   it('filters tokens by chain and finds catalog logos by chain', () => {
