@@ -1,8 +1,9 @@
 {
-  "name": "unsafe-wallet",
+  "name": "mjolnir",
   "version": "0.1.0",
   "private": true,
-  "description": "A guardrail-free Ethereum dev wallet for local forks and test keys.",
+  "author": "Callister Inc",
+  "description": "Mjolnir - a guardrail-free Ethereum dev wallet for local forks and test keys.",
   "type": "module",
   "scripts": {
     "clean": "node scripts/clean.mjs",

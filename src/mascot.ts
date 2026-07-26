@@ -1,4 +1,4 @@
-// UnSafe Wallet 3D mascot: a pixel/voxel brain-hammer (AI brain + dev hammer).
+// Mjolnir 3D mascot: a pixel/voxel brain-hammer (AI brain + dev hammer).
 // Lazy-loaded (bundled as its own mascot.js) and mounted onto the onboarding/lock
 // hero only when WebGL is available; the static logo is the fallback.
 //

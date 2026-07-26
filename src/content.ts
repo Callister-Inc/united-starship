@@ -1,6 +1,6 @@
-const PAGE_REQUEST = 'UNSAFE_WALLET_PAGE_REQUEST';
-const PAGE_RESPONSE = 'UNSAFE_WALLET_PAGE_RESPONSE';
-const PAGE_EVENT = 'UNSAFE_WALLET_PAGE_EVENT';
+const PAGE_REQUEST = 'MJOLNIR_PAGE_REQUEST';
+const PAGE_RESPONSE = 'MJOLNIR_PAGE_RESPONSE';
+const PAGE_EVENT = 'MJOLNIR_PAGE_EVENT';
 
 window.addEventListener('message', (event: MessageEvent) => {
   if (event.source !== window || event.data?.target !== PAGE_REQUEST) return;

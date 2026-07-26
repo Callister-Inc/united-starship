@@ -1,6 +1,6 @@
 # The 3D mascot: a voxel brain-hammer
 
-UnSafe Wallet's onboarding/lock hero shows an animated 3D mascot: a **pixel/voxel hammer whose striking head is a steel brain** (AI brain + developer's hammer) on a wooden handle with a hazard-amber grip.
+Mjolnir's onboarding/lock hero shows an animated 3D mascot: a **pixel/voxel hammer whose striking head is a steel brain** (AI brain + developer's hammer) on a wooden handle with a hazard-amber grip.
 It is built with [three.js](https://threejs.org), bundled locally, and lazy-loaded so it never touches the popup or service-worker critical path.
 
 This document is the how-to: how it is structured, how it is loaded, how to change the model or build a different one, and the trade-offs.

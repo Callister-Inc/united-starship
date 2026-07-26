@@ -1,17 +1,18 @@
 <!-- EFFECTIVE DATE: set on publish -->
 
-# UnSafe Wallet - Privacy Policy
+# Mjolnir - Privacy Policy
 
 Last updated: (set at publish)
 
 The authoritative hosted copy of this policy is served at https://darkartistry.github.io/unsafe-wallet/privacy.html
 
-UnSafe Wallet is an open-source Manifest V3 Chrome extension: a developer wallet for testing against local and forked EVM chains.
+Mjolnir is an open-source Manifest V3 Chrome extension published by Callister Inc: a developer wallet for testing against local and forked EVM chains.
+Mjolnir is a developer/test wallet - test keys only, and never a key or account that holds real funds.
 Its guiding principle for privacy is simple: everything it stores stays on your own device, and the only thing it sends over the network is a JSON-RPC request to the endpoint you configure yourself.
 
 ## Summary
 
-UnSafe Wallet does not collect, transmit, sell, or share any personal data.
+Mjolnir does not collect, transmit, sell, or share any personal data.
 There is no analytics, no telemetry, no tracking, and no developer-controlled server involved anywhere in its operation.
 
 ## What data exists, and where it lives
@@ -55,13 +56,19 @@ The extension itself sends nothing to any developer-controlled server.
 
 ## Open source
 
-UnSafe Wallet is open source under the MIT license.
+Mjolnir is open source under the MIT license.
 You can read the full source, verify these claims, and see exactly what the extension does at:
 https://github.com/DarkArtistry/unsafe-wallet
 
+## Publisher and data controller
+
+Mjolnir is published by **Callister Inc**.
+Because the extension collects and transmits no personal data at all, Callister Inc processes no personal data as a controller: there is no server, no account, no analytics endpoint, and no data set to access, export, or delete.
+All of your data stays in chrome.storage.local on your own device, under your own control.
+
 ## Contact
 
-Questions or concerns can be raised on the project's GitHub issue tracker:
+Questions or concerns about Mjolnir can be raised with Callister Inc on the project's GitHub issue tracker:
 https://github.com/DarkArtistry/unsafe-wallet/issues
 
 ## Changes to this policy

@@ -1,4 +1,4 @@
-// Generates the UnSafe Wallet brand system: a pixel/voxel brain-hammer emblem plus
+// Generates the Mjolnir brand system: a pixel/voxel brain-hammer emblem plus
 // the store promo tile and marquee lockup. The emblem is computed on a 32x32 voxel
 // grid (crisp at 128px) from geometry: a chrome brain (ellipse + sine-carved gyri,
 // directional shading) forms the striking head of a hammer; a steel handle with
@@ -135,8 +135,8 @@ function promoSVG(W, H, opts = {}) {
   <rect width="${W}" height="${H}" fill="url(#glow)"/>
   <rect x="0" y="0" width="8" height="${H}" fill="${PALETTE.hazard}"/>
   ${emblemRects(scale, ex, ey)}
-  <text x="${tx}" y="${H / 2 - subSize}" font-family="'Helvetica Neue',Arial,sans-serif" font-weight="800" font-size="${titleSize}" fill="#F4F8FD" letter-spacing="-1"><tspan fill="${PALETTE.hazard}">Un</tspan>Safe Wallet</text>
-  <text x="${tx + 2}" y="${H / 2 + Math.round(subSize * 0.5)}" font-family="'Helvetica Neue',Arial,sans-serif" font-weight="600" font-size="${subSize}" fill="#9DB0C6">${opts.subtitle ?? 'Guardrail-free wallet for forked-chain testing'}</text>
+  <text x="${tx}" y="${H / 2 - subSize}" font-family="'Helvetica Neue',Arial,sans-serif" font-weight="800" font-size="${titleSize}" fill="#F4F8FD" letter-spacing="-1"><tspan fill="${PALETTE.hazard}">M</tspan>jolnir</text>
+  <text x="${tx + 2}" y="${H / 2 + Math.round(subSize * 0.5)}" font-family="'Helvetica Neue',Arial,sans-serif" font-weight="600" font-size="${subSize}" fill="#9DB0C6">${opts.subtitle ?? 'Guardrail-free dev wallet for forked-chain testing'}</text>
   ${opts.chip === false ? '' : `<g transform="translate(${tx + 2}, ${H / 2 + subSize + 14})">
     <rect width="${opts.chipW ?? 300}" height="${Math.round(subSize * 1.5)}" rx="7" fill="#241A00" stroke="${PALETTE.hazard}" stroke-opacity="0.5"/>
     <text x="12" y="${Math.round(subSize * 1.05)}" font-family="'Helvetica Neue',Arial,sans-serif" font-weight="700" font-size="${Math.round(subSize * 0.95)}" fill="${PALETTE.hazard}">${opts.chipText ?? '⚠ TEST KEYS ONLY - never fund it'}</text>
@@ -149,6 +149,6 @@ const icon = iconSVG();
 await writeFile(resolve(root, 'public/icon.svg'), icon + '\n');
 await mkdir(resolve(root, 'public/brand'), { recursive: true });
 await writeFile(resolve(root, 'public/brand/mark.svg'), icon + '\n');
-await writeFile(resolve(root, 'public/brand/promo-440x280.svg'), promoSVG(440, 280, { emblem: 118, title: 30, sub: 15, gap: 20, ex: 26, subtitle: 'Guardrail-free wallet', chipText: '⚠ TEST KEYS ONLY', chipW: 168 }) + '\n');
-await writeFile(resolve(root, 'public/brand/marquee-1400x560.svg'), promoSVG(1400, 560, { emblem: 300, title: 92, sub: 28, gap: 66, ex: 110, subtitle: 'Guardrail-free wallet for forked-chain development', chipText: '⚠ TEST KEYS ONLY - never import real funds', chipW: 452 }) + '\n');
+await writeFile(resolve(root, 'public/brand/promo-440x280.svg'), promoSVG(440, 280, { emblem: 118, title: 30, sub: 15, gap: 20, ex: 26, subtitle: 'Dev wallet for forked chains', chipText: '⚠ TEST KEYS ONLY', chipW: 168 }) + '\n');
+await writeFile(resolve(root, 'public/brand/marquee-1400x560.svg'), promoSVG(1400, 560, { emblem: 300, title: 92, sub: 28, gap: 66, ex: 110, subtitle: 'Guardrail-free dev wallet for local and forked chains', chipText: '⚠ TEST KEYS ONLY - never import real funds', chipW: 640 }) + '\n');
 console.log('wrote public/icon.svg, public/brand/{mark,promo-440x280,marquee-1400x560}.svg');

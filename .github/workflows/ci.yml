@@ -22,6 +22,6 @@ jobs:
       - run: npm run package
       - uses: actions/upload-artifact@v4
         with:
-          name: unsafe-wallet-extension
-          path: artifacts/unsafe-wallet-0.1.0.zip
+          name: mjolnir-extension
+          path: artifacts/mjolnir-0.1.0.zip
           if-no-files-found: error

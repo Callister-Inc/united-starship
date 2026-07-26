@@ -123,7 +123,7 @@ function tokenIcon(token: { symbol: string; logo?: string }, size = 30): string 
 }
 
 function wordmark(): string {
-  return `<div class="pop-wm"><span>Un</span>Safe Wallet</div>`;
+  return `<div class="pop-wm"><span>M</span>jolnir</div>`;
 }
 
 function feedbackHtml(): string {

@@ -102,7 +102,7 @@ describe('vault sealing and account resolution', () => {
 });
 
 describe('legacy v1 vault migration', () => {
-  // Reconstruct a real UnSafe Wallet 0.1 single-key vault to prove migrate-on-unlock,
+  // Reconstruct a real v1 single-key vault to prove migrate-on-unlock,
   // so an install created by PR #2 does not crash on the captain's next unlock.
   async function makeLegacyVault(privateKey: Hex, passphrase: string): Promise<LegacyVault> {
     const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -158,7 +158,7 @@ describe('signing (unchanged crypto core)', () => {
   });
 
   it('signs personal_sign bytes and recovers the Anvil account', async () => {
-    const data = stringToHex('UnSafe Wallet Anvil smoke test');
+    const data = stringToHex('Mjolnir Anvil smoke test');
     const signature = await signPersonalMessage(ANVIL_PRIVATE_KEY, data);
     await expect(recoverMessageAddress({ message: { raw: data }, signature })).resolves.toBe(ANVIL_ADDRESS);
   });
@@ -166,7 +166,7 @@ describe('signing (unchanged crypto core)', () => {
   it('signs eth_signTypedData_v4 data derived from the seed and recovers the account', async () => {
     const privateKey = mnemonicPrivateKey(ANVIL_MNEMONIC, 0);
     const typedData = {
-      domain: { name: 'UnSafe Wallet', version: '1', chainId: 31337, verifyingContract: '0x000000000000000000000000000000000000dEaD' },
+      domain: { name: 'Mjolnir', version: '1', chainId: 31337, verifyingContract: '0x000000000000000000000000000000000000dEaD' },
       types: { ForkAction: [{ name: 'method', type: 'string' }, { name: 'amount', type: 'uint256' }] },
       primaryType: 'ForkAction',
       message: { method: 'anvil_setBalance', amount: 10n ** 18n },
