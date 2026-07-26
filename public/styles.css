@@ -343,9 +343,26 @@ a:hover { text-decoration: underline; }
 .acct-actions { display: flex; gap: 6px; padding: 0 12px 11px; }
 .acct-actions button { width: auto; flex: 1; }
 
+/* --- inline copy chip (contract addresses, RPC URLs) -------------------- */
+/* Sits inside list rows, so it confirms on itself rather than through the
+   page-level feedback banner at the top of the popup. */
+.copy-chip {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0;
+  width: auto; padding: 2px 6px; margin-left: -6px;
+  border-radius: 7px; background: transparent; color: var(--text-2);
+  font-weight: 600; text-align: left;
+}
+.copy-chip .address { font-size: 10.5px; overflow-wrap: anywhere; }
+.copy-chip .copy-ico { flex: none; font-size: 11px; color: var(--text-3); }
+.copy-chip:hover { background: var(--panel-hi); color: var(--text); }
+.copy-chip:hover .copy-ico { color: var(--text-2); }
+.copy-chip.copied, .copy-chip.copied .address, .copy-chip.copied .copy-ico { color: var(--ok); }
+
 /* --- network menu ------------------------------------------------------- */
-.net-row { display: flex; align-items: center; gap: 6px; }
-.net-row .net-pick { flex: 1; }
+.net-row { display: grid; gap: 5px; }
+.net-row-main { display: flex; align-items: center; gap: 6px; }
+.net-row-main .net-pick { flex: 1; }
+.net-rpc { display: flex; padding: 0 2px; }
 .net-pick { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; background: var(--panel-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); text-align: left; }
 .net-pick:hover { background: var(--panel-hi); }
 .net-pick.active, .net-row.active .net-pick { box-shadow: inset 0 0 0 1px rgba(255, 196, 0, .4); }
@@ -358,9 +375,11 @@ a:hover { text-decoration: underline; }
 .asset-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border-radius: var(--radius); background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); text-align: left; }
 button.asset-row.add { cursor: pointer; }
 button.asset-row.add:hover { background: var(--panel-hi); }
-.asset-meta { display: grid; min-width: 0; }
-.asset-sym { font-size: 13px; font-weight: 750; }
+.asset-meta { display: grid; justify-items: start; min-width: 0; }
+.asset-sym { font-size: 13px; font-weight: 750; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-name { font-size: 11px; font-weight: 600; }
 .asset-bal { margin-left: auto; font-size: 13px; font-weight: 700; white-space: nowrap; }
+.asset-add { flex: none; margin-left: auto; }
 
 /* --- approvals inspector (revoke.cash-style, fork-native) --------------- */
 .tabs.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }

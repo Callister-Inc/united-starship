@@ -44,6 +44,9 @@ let tab: 'tokens' | 'sites' | 'approvals' = 'tokens';
 let menu: 'none' | 'account' | 'network' = 'none';
 let feedback = '';
 let feedbackError = false;
+// The value whose inline copy chip is currently showing its "copied" tick.
+let copiedValue: string | null = null;
+let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
 // approvals tab (fetched separately from GET_STATE: it must poll without re-reading balances)
 let approvals: ApprovalsState | null = null;
@@ -124,6 +127,20 @@ function tokenIcon(token: { symbol: string; logo?: string }, size = 30): string 
 
 function wordmark(): string {
   return `<div class="pop-wm"><span>U</span>nited Starship</div>`;
+}
+
+/**
+ * A truncated value (contract address, RPC URL) that copies itself on click. The "copied"
+ * tick is local to the chip rather than the page-level feedback banner: these sit inside
+ * list rows, and a banner at the top of the popup reads as unrelated to the row clicked.
+ */
+function copyChip(value: string, options: { display?: string; title?: string } = {}): string {
+  const copied = copiedValue === value;
+  const display = options.display ?? shortAddress(value);
+  const title = options.title ?? 'Copy';
+  return `<button class="copy-chip${copied ? ' copied' : ''}" data-copy-value="${escapeHtml(value)}" title="${escapeHtml(`${title}: ${value}`)}" aria-label="${escapeHtml(`${title}: ${value}`)}">
+    <span class="address">${escapeHtml(display)}</span><span class="copy-ico">${copied ? '✓' : '⧉'}</span>
+  </button>`;
 }
 
 function feedbackHtml(): string {
@@ -311,16 +328,22 @@ function accountMenuView(current: UiState): string {
 // --- network switcher ----------------------------------------------------
 
 function networkMenuView(current: UiState): string {
+  // Each configured network shows the endpoint it will actually talk to. This is where the
+  // active RPC URL lives now that the balance card no longer carries it - the thing the
+  // caution bar asks you to verify has to stay one tap away, and copyable.
   const configured = current.networks.map((network) => {
     const isActive = network.id === current.activeNetworkId;
     return `
       <div class="net-row ${isActive ? 'active' : ''}">
-        <button class="net-pick" data-switch-network="${escapeHtml(network.id)}">
-          ${networkIcon(network)}
-          <span class="net-meta"><span class="net-name">${escapeHtml(network.name)}</span><span class="address">chain ${escapeHtml(network.chainId)}</span></span>
-          ${isActive ? '<span class="check">✓</span>' : ''}
-        </button>
-        <button class="small danger" data-remove-network="${escapeHtml(network.id)}">Remove</button>
+        <div class="net-row-main">
+          <button class="net-pick" data-switch-network="${escapeHtml(network.id)}">
+            ${networkIcon(network)}
+            <span class="net-meta"><span class="net-name">${escapeHtml(network.name)}</span><span class="address">chain ${escapeHtml(network.chainId)} · ${escapeHtml(network.symbol)}</span></span>
+            ${isActive ? '<span class="check">✓</span>' : ''}
+          </button>
+          <button class="small danger" data-remove-network="${escapeHtml(network.id)}">Remove</button>
+        </div>
+        <div class="net-rpc">${copyChip(network.rpcUrl, { display: network.rpcUrl, title: 'Copy RPC URL' })}</div>
       </div>`;
   }).join('');
   const configuredChainIds = new Set(current.networks.map((n) => `${n.chainId}|${n.rpcUrl}`));
@@ -359,19 +382,21 @@ function tokensTab(current: UiState): string {
     return `
       <div class="asset-row">
         ${tokenIcon(token)}
-        <span class="asset-meta"><span class="asset-sym">${escapeHtml(token.symbol)}</span><span class="address">${escapeHtml(shortAddress(token.address))}</span></span>
+        <span class="asset-meta"><span class="asset-sym">${escapeHtml(token.symbol)}</span>${copyChip(token.address, { title: 'Copy contract address' })}</span>
         <span class="asset-bal">${balance?.formatted !== undefined ? `${fmtBalance(balance.formatted)}` : `<span class="dim">${escapeHtml(balance?.error ? 'no balance' : '—')}</span>`}</span>
         <button class="icon-btn danger" data-remove-token="${escapeHtml(token.id)}" title="Remove">×</button>
       </div>`;
   }).join('') : '<p class="muted">No tokens watched on this network yet.</p>';
+  // The catalog row is a div, not a button: it now carries its own copy chip, and a button
+  // inside a button is invalid HTML (and swallows the inner click).
   const catalogHtml = suggestions.length ? `
     <h2>Common tokens</h2>
     <div class="asset-list">${suggestions.map((token) => `
-      <button class="asset-row add" data-add-token="${escapeHtml(token.key)}">
+      <div class="asset-row">
         ${tokenIcon(token)}
-        <span class="asset-meta"><span class="asset-sym">${escapeHtml(token.symbol)}</span><span class="address">${escapeHtml(token.name)}</span></span>
-        <span class="add">＋</span>
-      </button>`).join('')}</div>` : '';
+        <span class="asset-meta"><span class="asset-sym">${escapeHtml(token.symbol)} <span class="asset-name dim">${escapeHtml(token.name)}</span></span>${copyChip(token.address, { title: 'Copy contract address' })}</span>
+        <button class="small secondary asset-add" data-add-token="${escapeHtml(token.key)}">＋ Add</button>
+      </div>`).join('')}</div>` : '';
   return `
     <h2>Tokens</h2>
     <div class="asset-list">${watchedHtml}</div>
@@ -598,7 +623,6 @@ function walletView(current: UiState): string {
     <div class="card balance-card">
       <button class="copy-addr" id="copy-address" title="Copy address">${escapeHtml(active ? shortAddress(active.address) : '')} <span class="copy-ico">⧉</span></button>
       ${bal ? `<div class="balance">${fmtBalance(bal.formatted)}<span class="sym">${escapeHtml(current.activeNetwork.symbol)}</span></div>` : `<div class="balance rpc-down">RPC unavailable</div>`}
-      <p class="muted">Live from <span class="address">${escapeHtml(current.activeNetwork.rpcUrl)}</span> · every cheat RPC (anvil_*, hardhat_*, tenderly_*) is forwarded verbatim.</p>
     </div>
     <nav class="tabs three">
       ${([['tokens', 'Tokens'], ['sites', 'Sites'], ['approvals', 'Approvals']] as const)
@@ -661,6 +685,28 @@ async function copy(text: string, message = 'Copied to clipboard.') {
   try { await navigator.clipboard.writeText(text); setFeedback(message); render(); } catch { setFeedback('Copy failed - select and copy manually.', true); render(); }
 }
 
+// Inline copy chips confirm on the chip itself and clear themselves shortly after.
+async function copyValue(value: string) {
+  if (copiedTimer !== null) clearTimeout(copiedTimer);
+  copiedTimer = null;
+  try {
+    await navigator.clipboard.writeText(value);
+  } catch {
+    setFeedback('Copy failed - select and copy manually.', true);
+    render();
+    return;
+  }
+  copiedValue = value;
+  render();
+  copiedTimer = setTimeout(() => { copiedValue = null; copiedTimer = null; render(); }, 1500);
+}
+
+function bindCopyChips() {
+  document.querySelectorAll<HTMLElement>('[data-copy-value]').forEach((element) => element.addEventListener('click', () => {
+    void copyValue(element.dataset.copyValue ?? '');
+  }));
+}
+
 function pickQuiz(count: number): number[] {
   const indices = new Set<number>();
   while (indices.size < 3) indices.add(Math.floor(Math.random() * count));
@@ -681,6 +727,7 @@ function bind() {
     void call('WALLET_RESET').then(() => refresh('Wallet reset. Create or import a wallet to begin.')).catch((error: Error) => { setFeedback(error.message, true); render(); });
   });
 
+  bindCopyChips();
   bindCreate();
   bindImport();
   bindReveal();
