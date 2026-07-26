@@ -232,6 +232,44 @@ pre {
 .req-net { padding: 10px 12px; background: var(--panel); border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); }
 .req-net .row { margin-bottom: 4px; }
 .req-rpc { font-size: 11.5px; color: var(--text-2); overflow-wrap: anywhere; }
+.req-label { margin: 14px 0 6px; }
+
+/* The request review itself: what is being asked, decoded where that can be done
+   locally and with certainty, raw and clearly labelled where it cannot. */
+.req-summary { margin: 9px 0 12px; }
+.req-call {
+  padding: 11px 12px; margin: 0 0 10px;
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.req-call.undecoded { box-shadow: inset 0 0 0 1px var(--line-2); }
+.req-call .row { gap: 6px; }
+.req-call .spacer { flex: 1; }
+.req-call strong { font-size: 13.5px; }
+.req-call .tag { margin-left: 0; }
+.req-sig { margin: 5px 0 2px; font-size: 11px; color: var(--text-2); overflow-wrap: anywhere; }
+.req-sub { margin: 10px 0 2px; text-transform: uppercase; letter-spacing: .1em; font-size: 10px; font-weight: 700; }
+.req-call .kv-k { width: 110px; }
+.param-type { display: block; font-size: 10px; letter-spacing: .02em; }
+.calldata { max-height: 130px; font-size: 10.5px; word-break: break-all; }
+.msg-text { max-height: 220px; font-size: 12px; color: var(--text); line-height: 1.55; }
+.grant-list { margin: 8px 0 10px; padding-left: 18px; }
+.grant-list li { font-size: 12.5px; color: var(--text-2); line-height: 1.55; margin-bottom: 7px; }
+.grant-list b { color: var(--text); }
+
+details.raw { margin: 8px 0 10px; }
+details.raw > summary {
+  cursor: pointer; list-style: none;
+  padding: 7px 10px; border-radius: 9px;
+  background: var(--panel); box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 11.5px; font-weight: 650; color: var(--text-2);
+}
+details.raw > summary::-webkit-details-marker { display: none; }
+details.raw > summary::before { content: "▸ "; color: var(--text-3); }
+details.raw[open] > summary::before { content: "▾ "; }
+details.raw > summary:hover { color: var(--text); background: var(--panel-hi); }
+details.raw pre { margin-top: 7px; }
 
 /* --- hero (onboarding / lock) ------------------------------------------- */
 /* Borderless + transparent: only the mascot (or the static-logo fallback) shows. */

@@ -11,9 +11,11 @@ import {
   type PendingApproval,
   type SitePermission,
   type TokenConfig,
+  type TransactionPreview,
 } from './shared';
 import { probeToken, readTokenBalance } from './token';
 import { classifyProviderMethod } from './provider-router';
+import { decodeCalldata } from './decode';
 import { catalogTokensForChain } from './catalog';
 import {
   DEFAULT_CHUNK_SIZE,
@@ -198,6 +200,59 @@ async function savePermission(origin: string, account: Hex, tabId?: number): Pro
   const next = permissions.filter((permission) => permission.origin !== origin);
   next.push({ origin, account, tabId, grantedAt: Date.now() });
   await chrome.storage.local.set({ [STORAGE_KEYS.permissions]: next });
+}
+
+/**
+ * Everything the transaction review screen needs, resolved once when the request is queued:
+ * the literal to/value/data, a fee estimate, whether `to` is even a contract, and token
+ * metadata for `to` when it can be identified without guessing.
+ *
+ * Metadata comes from the bundled catalog and the user's own watched tokens first. A probe
+ * is only attempted when the calldata decodes to a *known* token signature, so an arbitrary
+ * contract call never triggers speculative eth_calls. Every read is against the same RPC the
+ * transaction is going to; nothing else is contacted.
+ */
+async function buildTransactionPreview(network: NetworkConfig, from: Hex, input: unknown): Promise<TransactionPreview> {
+  const tx = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const to = tx.to === undefined || tx.to === null || tx.to === '' ? undefined : getAddress(String(tx.to)) as Hex;
+  const data = ((tx.data ?? tx.input ?? '0x') as Hex);
+  const value: Hex = tx.value === undefined || tx.value === null ? '0x0' : `0x${BigInt(tx.value as string).toString(16)}`;
+  const preview: TransactionPreview = { from, value, data, nativeSymbol: network.symbol, ...(to ? { to } : {}) };
+
+  const prepared = await prepareTransaction(network, input, from).catch((error: unknown) => {
+    preview.feeError = error instanceof Error ? error.message : String(error);
+    return null;
+  });
+  if (prepared) {
+    const fees = feeFieldsOf(prepared);
+    preview.gas = `0x${fees.gas.toString(16)}`;
+    if (fees.maxFeePerGas !== undefined) preview.maxFeePerGas = `0x${fees.maxFeePerGas.toString(16)}`;
+    if (fees.maxPriorityFeePerGas !== undefined) preview.maxPriorityFeePerGas = `0x${fees.maxPriorityFeePerGas.toString(16)}`;
+    if (fees.gasPrice !== undefined) preview.gasPrice = `0x${fees.gasPrice.toString(16)}`;
+    preview.feeWei = `0x${feeCeiling(fees.gas, fees.maxFeePerGas, fees.gasPrice).toString(16)}`;
+    if (typeof prepared.nonce === 'number') preview.nonce = prepared.nonce;
+  }
+  if (!to) return preview;
+
+  const code = await rpcRequest<Hex>(network, 'eth_getCode', [to, 'latest']).catch(() => undefined);
+  if (code !== undefined) preview.toIsContract = code !== '0x';
+
+  const state = await getState();
+  const watched = state.tokens.find((token) => token.networkId === network.id && token.address.toLowerCase() === to.toLowerCase());
+  const catalog = catalogTokensForChain(network.chainId).find((token) => token.address.toLowerCase() === to.toLowerCase());
+  if (watched) preview.asset = { symbol: watched.symbol, decimals: watched.decimals, ...(watched.name ? { name: watched.name } : {}) };
+  else if (catalog) preview.asset = { symbol: catalog.symbol, decimals: catalog.decimals, name: catalog.name };
+  else if (decodeCalldata(data)) {
+    const probed = await probeToken(network, to).catch(() => null);
+    if (probed && (probed.symbol !== undefined || probed.decimals !== undefined)) {
+      preview.asset = {
+        ...(probed.symbol === undefined ? {} : { symbol: probed.symbol }),
+        ...(probed.name === undefined ? {} : { name: probed.name }),
+        ...(probed.decimals === undefined ? {} : { decimals: probed.decimals }),
+      };
+    }
+  }
+  return preview;
 }
 
 async function requestApproval(input: Omit<PendingApproval, 'id' | 'createdAt' | 'network'>): Promise<void> {
@@ -1274,7 +1329,8 @@ async function handleProvider(method: string, params: unknown[], origin: string,
     case 'sendTransaction': {
       requirePermission(origin, state.permissions, status.address);
       if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Wallet is locked');
-      await requestApproval({ kind: 'transaction', origin, title: 'Sign and send transaction', payload: params[0] });
+      const preview = await buildTransactionPreview(state.activeNetwork, status.address, params[0]);
+      await requestApproval({ kind: 'transaction', origin, title: 'Sign and send transaction', payload: params[0], preview });
       const transaction = await prepareTransaction(state.activeNetwork, params[0], status.address);
       const { raw } = await keyring<{ raw: Hex }>('SIGN_TRANSACTION', { address: status.address, transaction: serializeTransaction(transaction) });
       return rpcRequest(state.activeNetwork, 'eth_sendRawTransaction', [raw]);
