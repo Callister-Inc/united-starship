@@ -71,7 +71,7 @@ The only runtime network egress is JSON-RPC POST requests to the RPC URL(s) you 
 Nothing is sent to any developer-controlled server.
 That includes the approvals inspector: approval discovery is eth_getLogs plus follow-up eth_call reads against your own endpoint, with no indexer or third-party API involved.
 
-Published by Callister Inc. Open source (MIT): https://github.com/Callister-Inc/mjolnir
+Published by Callister Inc. Open source (MIT): https://github.com/Callister-Inc/united-starship
 
 ## Single-purpose statement
 
