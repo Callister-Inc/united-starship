@@ -36,6 +36,7 @@ type ApprovalsState = {
   rpcUrl: string;
   scanning: boolean;
   busy: boolean;
+  stale?: boolean;
   record: ApprovalScanRecord | null;
 };
 
@@ -87,7 +88,7 @@ let networksCustomised = new Set<string>();
 let refreshing = false;
 
 // nfts tab (same detached-scan contract as approvals)
-type NftsState = { key: string; owner: Hex; chainId: Hex; rpcUrl: string; scanning: boolean; record: NftScanRecord | null };
+type NftsState = { key: string; owner: Hex; chainId: Hex; rpcUrl: string; scanning: boolean; stale?: boolean; record: NftScanRecord | null };
 let nfts: NftsState | null = null;
 let nftsLoading = false;
 let nftRange = 'auto';
@@ -176,6 +177,20 @@ function tokenIcon(token: { symbol: string; logo?: string }, size = 30): string 
   if (token.logo) return `<img class="netlogo" style="width:${size}px;height:${size}px" src="${escapeHtml(token.logo)}" alt="" />`;
   const letter = escapeHtml((token.symbol || '?').trim().charAt(0).toUpperCase());
   return `<span class="netlogo glyph" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.42)}px">${letter}</span>`;
+}
+
+/**
+ * The endpoint's host, for the network pill. chainId cannot identify a chain - a fork
+ * happily reports 0x1 while being something else entirely - so the endpoint is the only
+ * thing that tells the user which chain they are reading and signing against. That makes it
+ * safety information, and it belongs in the primary sightline rather than buried.
+ */
+function rpcHost(rpcUrl: string): string {
+  try {
+    return new URL(rpcUrl).host;
+  } catch {
+    return rpcUrl;
+  }
 }
 
 function wordmark(): string {
@@ -582,15 +597,19 @@ function pendingSendCount(): number {
 
 function activityRowHtml(record: SendRecord): string {
   const url = record.hash ? explorerTxUrl(sends?.explorer, record.hash) : undefined;
-  const state = record.status === 'confirmed' ? 'ok' : record.status === 'failed' ? 'bad' : 'pending';
-  const label = record.status === 'confirmed' ? 'Confirmed' : record.status === 'failed' ? 'Failed' : record.status === 'signing' ? 'Signing…' : 'Pending';
+  // A send is recorded locally, so after an endpoint switch it may not exist on the new
+  // chain. Saying so beats leaving a stale "Confirmed" standing.
+  const state = record.notFound ? 'unknown' : record.status === 'confirmed' ? 'ok' : record.status === 'failed' ? 'bad' : 'pending';
+  const label = record.notFound ? 'Not found on this endpoint'
+    : record.status === 'confirmed' ? 'Confirmed' : record.status === 'failed' ? 'Failed' : record.status === 'signing' ? 'Signing…' : 'Pending';
   return `
     <div class="act-row ${state}">
       <span class="act-dot"></span>
       <span class="act-meta">
         <span class="act-title">${escapeHtml(`${label} · ${sendRecordLabel(record)}`)}</span>
         <span class="address">to ${escapeHtml(shortAddress(record.to))}${record.blockNumber ? ` · block ${record.blockNumber.toLocaleString()}` : ''}</span>
-        ${record.error ? `<span class="act-err">${escapeHtml(record.error)}</span>` : ''}
+        ${record.notFound ? '<span class="act-err">This endpoint does not know this transaction. It was sent from this wallet, but the chain now selected has no record of it.</span>' : ''}
+        ${record.error && !record.notFound ? `<span class="act-err">${escapeHtml(record.error)}</span>` : ''}
       </span>
       ${record.hash ? `<span class="act-hash">${copyChip(record.hash, { title: 'Copy transaction hash' })}${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener" class="act-link" title="Open in the block explorer">↗</a>` : ''}</span>` : ''}
     </div>`;
@@ -792,6 +811,7 @@ function nftsTab(current: UiState): string {
     ${controls}
     ${summary}
     ${statusLine}
+    ${info.stale && record ? `<div class="send-warn">These results were discovered against a different RPC endpoint. Balances and allowances above are re-read live, but the discovery itself is not - rescan to trust what is listed.</div>` : ''}
     ${body}
     ${rangeNote}
     ${budgetNote}
@@ -1004,6 +1024,7 @@ function approvalsTab(current: UiState): string {
     ${controls}
     ${summary}
     ${statusLine}
+    ${info.stale && record ? `<div class="send-warn">These results were discovered against a different RPC endpoint. Balances and allowances above are re-read live, but the discovery itself is not - rescan to trust what is listed.</div>` : ''}
     ${record ? approvalConfirmHtml(record, current) : ''}
     ${body}
     ${batch}
@@ -1022,9 +1043,9 @@ function walletView(current: UiState): string {
         <span class="hdr-meta"><span class="hdr-name">${escapeHtml(active?.name ?? 'Account')}</span><span class="address">${escapeHtml(active ? shortAddress(active.address) : '')}</span></span>
         <span class="caret">▾</span>
       </button>
-      <button class="hdr-pick" id="open-networks">
+      <button class="hdr-pick" id="open-networks" title="${escapeHtml(`${current.activeNetwork.name} · chain ${current.activeNetwork.chainId}\nReading from ${current.activeNetwork.rpcUrl}`)}">
         ${networkIcon(current.activeNetwork, 22)}
-        <span class="hdr-meta"><span class="hdr-name">${escapeHtml(current.activeNetwork.name)}</span><span class="address">chain ${escapeHtml(current.activeNetwork.chainId)}</span></span>
+        <span class="hdr-meta"><span class="hdr-name">${escapeHtml(current.activeNetwork.name)}</span><span class="address hdr-rpc">${escapeHtml(rpcHost(current.activeNetwork.rpcUrl))}</span></span>
         <span class="caret">▾</span>
       </button>
     </div>
@@ -1035,7 +1056,7 @@ function walletView(current: UiState): string {
         <button class="small" id="open-send">Send</button>
         <button class="icon-btn${refreshing ? ' busy' : ''}" id="refresh-balances" title="Re-read balances from ${escapeHtml(current.activeNetwork.rpcUrl)}" aria-label="Refresh balances" ${refreshing ? 'disabled' : ''}>↻</button>
       </div>
-      <p class="muted dim bal-src">${refreshing ? 'Reading from' : 'Balances from'} <span class="address">${escapeHtml(current.activeNetwork.rpcUrl)}</span></p>
+      <p class="muted dim bal-src">${refreshing ? 'Reading from' : 'Balances from'} ${copyChip(current.activeNetwork.rpcUrl, { display: current.activeNetwork.rpcUrl, title: 'Copy the endpoint these numbers were read from' })}<span class="dim">chain ${escapeHtml(current.activeNetwork.chainId)}</span></p>
     </div>
     <nav class="tabs five">
       ${([['tokens', 'Tokens'], ['nfts', 'NFTs'], ['activity', 'Activity'], ['sites', 'Sites'], ['approvals', 'Approvals']] as const)
@@ -1305,16 +1326,45 @@ function bindNetworkMenu() {
  * on either side - GET_STATE issues fresh `eth_getBalance` / `balanceOf` calls against the
  * active network every time - so this is simply a re-read, shown as one while it runs.
  */
-async function refreshBalances(message = 'Balances re-read from the active RPC.'): Promise<void> {
+type ChainRefresh = { tokens: number; nfts: number; approvals: number; txs: number; txsNotFound: number; scansStale: boolean };
+
+/**
+ * Re-read the CHEAP chain-scoped set from the endpoint currently selected: native and token
+ * balances, ownership of NFTs already listed, allowances already discovered, and receipts for
+ * transactions already recorded. It deliberately does NOT start a discovery sweep - those are
+ * expensive `eth_getLogs` walks and stay on their own Rescan button.
+ */
+async function refreshBalances(prefix?: string): Promise<void> {
   if (refreshing) return;
   refreshing = true;
   render();
+  let summary: ChainRefresh | null = null;
   try {
-    await refresh(message);
+    summary = await call<ChainRefresh>('CHAIN_REFRESH').catch(() => null);
+    // A changed number after an endpoint switch must be explainable, not mysterious: say
+    // which endpoint is now being read and what was re-read from it.
+    await refresh(prefix ? `${prefix} ${refreshSummary(summary)}` : refreshSummary(summary));
   } finally {
     refreshing = false;
     render();
+    if (tab === 'approvals') void loadApprovals();
+    if (tab === 'nfts') void loadNfts();
+    void loadSends();
   }
+}
+
+/** Say what was actually re-read, rather than a generic "refreshed". */
+function refreshSummary(summary: ChainRefresh | null): string {
+  if (!summary) return 'Balances re-read from the active RPC.';
+  const parts = ['balances'];
+  if (summary.tokens) parts.push(`${num(summary.tokens)} token balance${summary.tokens === 1 ? '' : 's'}`);
+  if (summary.nfts) parts.push(`${num(summary.nfts)} NFT${summary.nfts === 1 ? '' : 's'}`);
+  if (summary.approvals) parts.push(`${num(summary.approvals)} approval${summary.approvals === 1 ? '' : 's'}`);
+  if (summary.txs) parts.push(`${num(summary.txs)} transaction${summary.txs === 1 ? '' : 's'}`);
+  const tail = summary.txsNotFound
+    ? ` ${num(summary.txsNotFound)} transaction${summary.txsNotFound === 1 ? ' is' : 's are'} unknown to this endpoint.`
+    : '';
+  return `Re-read ${parts.join(', ')} from the active RPC.${tail}`;
 }
 
 // --- send: compose, quote, submit, track ---------------------------------
