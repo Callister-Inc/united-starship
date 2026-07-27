@@ -128,6 +128,118 @@ await uss.request({
 });
 ```
 
+## Integrate with United Starship (for dapp developers)
+
+**There is nothing to install.**
+United Starship announces itself over [EIP-6963](https://eips.ethereum.org/EIPS/eip-6963), which is a runtime browser protocol - the wallet is discovered by the page, not imported by the build.
+No one installs a MetaMask package to use MetaMask through wagmi, and the same applies here.
+Publishing a connector package would duplicate what wagmi and viem already do, so this section is documentation rather than an SDK.
+
+### If you already use wagmi, viem, RainbowKit or Reown/Web3Modal: no code at all
+
+Those libraries discover injected wallets through EIP-6963 (wagmi v2 does it by default via `multiInjectedProviderDiscovery`, and RainbowKit and Reown build on wagmi).
+United Starship simply appears in the wallet picker alongside the others.
+There is no United Starship connector to add and no special case to write.
+
+### Discovering the provider yourself
+
+```js
+let uss = null;
+window.addEventListener('eip6963:announceProvider', (event) => {
+  if (event.detail.info.rdns === 'inc.callister.unitedstarship') uss = event.detail.provider;
+});
+window.dispatchEvent(new Event('eip6963:requestProvider'));
+```
+
+The announced `info` is exactly:
+
+| field  | value |
+| ------ | ----- |
+| `rdns` | `inc.callister.unitedstarship` |
+| `name` | `United Starship` |
+| `uuid` | a fresh UUIDv4 per page session (per EIP-6963 - `rdns` is the stable identity, not this) |
+| `icon` | a base64 `data:image/svg+xml` mark, 96x96, no remote fetch |
+
+The wallet announces once at `document_start` and again on every `eip6963:requestProvider`, so dispatching the request event is enough however late your code runs.
+
+![United Starship in an EIP-6963 wallet picker, next to another wallet](docs/eip6963-picker.png)
+
+Match on **`rdns`**, never on `uuid`: per the spec the UUID identifies a provider *session* and is regenerated on each page load, while `inc.callister.unitedstarship` is the stable identity. The icon is base64-encoded rather than raw SVG markup, so it survives consumers and CSP paths that mangle unencoded `<`, `>` and quotes in a data URI.
+
+### The two window handles
+
+- **`window.ussEthereum` is always defined**, on every page, and is defined with `writable: false` and `configurable: false`. It is the reliable United Starship-specific handle: nothing else can overwrite it, and it does not depend on who else is installed. If you want *this* wallet specifically, use this.
+- **`window.ethereum` is claimed only when nothing else has taken it**, or when the user explicitly opts in with `localStorage['uss:legacy-provider'] = 'true'` (applied on the next page load).
+
+That second rule is why United Starship coexists with MetaMask instead of fighting it: with MetaMask installed, `window.ethereum` stays MetaMask's, United Starship stays reachable at `window.ussEthereum`, and both announce over EIP-6963 so the user picks. The wallet never overwrites another provider's handle behind the user's back.
+
+### EIP-1193 usage
+
+The provider implements `request`, `on` and `removeListener`. Errors reject with an `Error` carrying a numeric `code` (`4001` user rejected, `4100` unauthorized or locked, `4900` wallet unreachable, `4902` unknown chain).
+
+```js
+// Connect. Opens a review screen; rejects with code 4001 if the user declines.
+const [account] = await uss.request({ method: 'eth_requestAccounts' });
+
+// Reads. eth_accounts returns [] until the site is connected.
+await uss.request({ method: 'eth_accounts' });
+await uss.request({ method: 'eth_chainId' });     // '0x…'
+await uss.request({ method: 'net_version' });     // decimal string
+
+// Transactions and signatures. Each opens its own review screen.
+await uss.request({ method: 'eth_sendTransaction', params: [{ from: account, to: '0x…', value: '0x1' }] });
+await uss.request({ method: 'personal_sign', params: ['0x…hex message', account] });
+await uss.request({ method: 'eth_signTypedData_v4', params: [account, JSON.stringify(typedData)] });
+
+// Permissions and wallet management.
+await uss.request({ method: 'wallet_requestPermissions', params: [{ eth_accounts: {} }] });
+await uss.request({ method: 'wallet_getPermissions' });
+await uss.request({ method: 'wallet_revokePermissions', params: [{ eth_accounts: {} }] });
+await uss.request({ method: 'wallet_addEthereumChain', params: [{ chainId: '0x1', chainName: 'My fork', rpcUrls: ['http://127.0.0.1:8545'] }] });
+await uss.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x1' }] });
+await uss.request({ method: 'wallet_watchAsset', params: [{ type: 'ERC20', options: { address: '0x…', symbol: 'USDC', decimals: 6 } }] });
+```
+
+Events:
+
+```js
+uss.on('chainChanged', (chainId) => { /* '0x…'; the user switched network */ });
+uss.on('accountsChanged', (accounts) => { /* [] means locked or disconnected */ });
+uss.on('connect', ({ chainId }) => { /* emitted when the user approves a connection */ });
+```
+
+Accurate detail worth knowing, because it is easy to get wrong:
+
+- **`accountsChanged` with `[]` is the disconnect signal.** The wallet does not emit a separate `disconnect` event, so treat an empty array as the end of the session.
+- **`provider.selectedAddress` and `provider.chainId` start as `null`** and are only populated when the corresponding event arrives. For initial state, call `eth_accounts` and `eth_chainId` - do not read the properties on load.
+- **Events only reach connected sites.** Until the user approves your origin, no events are delivered to it.
+- **`wallet_watchAsset` supports `type: 'ERC20'` only**; anything else is rejected with `-32602`.
+- **Only `eth_signTypedData_v4`** is handled as a signing request. `eth_sign` and the v1/v3 typed-data variants are not implemented - they fall through to the node as raw RPC, so you get the node's error, not a wallet prompt.
+- **No legacy shims.** There is no `enable()`, `send()` or `sendAsync()` - `request` only, per EIP-1193.
+- A request that gets no answer within 120 seconds rejects with code `4900`.
+- Connecting grants your origin the *active* account, and it follows the user: if they switch accounts, you get an `accountsChanged` for the new one.
+
+### The differentiator: the RPC is the user's
+
+Any method the wallet does not handle itself is **forwarded verbatim to whichever endpoint the user configured for the active network** - it is not rewritten, substituted with hosted data, or answered from a service.
+
+That is the whole point, and it is what makes the same dapp code work against a local chain or a fork:
+
+```js
+// Cheat and dev methods reach the node untouched.
+await uss.request({ method: 'anvil_setBalance', params: [account, '0x21e19e0c9bab2400000'] });
+await uss.request({ method: 'anvil_impersonateAccount', params: ['0x…whale'] });
+await uss.request({ method: 'evm_increaseTime', params: [86400] });
+await uss.request({ method: 'evm_mine' });
+```
+
+`hardhat_*` and `tenderly_*` reach the node the same way. Plain reads (`eth_getBalance`, `eth_call`, `eth_getLogs`, …) are forwarded too, and do not require the user to connect first - only transactions, signatures and the wallet-management methods need an approved connection (`eth_requestAccounts` is how you get one).
+
+Two consequences to design for:
+
+- **`eth_chainId` tells you what the endpoint claims, not which chain it is.** A fork happily reports `0x1` while being a completely different chain from mainnet. If your dapp caches anything per chain, chain ID alone is not a safe key.
+- **There is no allowlist and no hosted fallback.** If the user points the network at a local node, mainnet addresses in your app resolve against *that* node. That is intended: it is how a dapp gets tested against a fork without a separate build.
+
 ## Sending
 
 Send is a first-class wallet action, not a dapp round trip: the balance card and every watched

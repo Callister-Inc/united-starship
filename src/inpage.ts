@@ -64,12 +64,30 @@ class UnitedStarshipProvider {
 }
 
 const provider = new UnitedStarshipProvider();
+// The brand mark, redrawn as vector: the courier's flat delta hull seen from above, with the
+// amber cockpit and twin amber exhausts. Same ship as the emblem and the 3D mascot.
+//
+// EIP-6963 wants a square data-URI icon of at least 96x96, so the root carries explicit
+// width/height (the viewBox keeps the artwork's own 64-unit coordinate space).
+const ICON_SVG = "<svg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 64 64'>"
+  + "<rect width='64' height='64' rx='14' fill='#141a25'/>"
+  + "<path d='M32 8 40 22 46 32 51 44 40 41 36 52 32 45 28 52 24 41 13 44 18 32 24 22Z' fill='#9fb0c4'/>"
+  + "<path d='M32 8 36 15 35 44 32 45 29 44 28 15Z' fill='#eaf2fb'/>"
+  + "<path d='M46 32 51 44 44 42 43 34Z' fill='#eaf2fb'/>"
+  + "<path d='M18 32 13 44 20 42 21 34Z' fill='#eaf2fb'/>"
+  + "<path d='M32 15 34 20 34 25 30 25 30 20Z' fill='#ffc400'/>"
+  + "<rect x='24' y='40' width='5' height='4' fill='#ffc400'/>"
+  + "<rect x='35' y='40' width='5' height='4' fill='#ffc400'/></svg>";
+
 const info = Object.freeze({
-  uuid: '5aa95d65-0f1f-4c63-8f49-7610f1f61d21',
+  // EIP-6963 asks for a UUIDv4 identifying this provider *session*, not a build-time
+  // constant: the stable identity key is `rdns`. Generated per page so two tabs are two
+  // sessions, which is what consumers expect when they de-duplicate announcements.
+  uuid: crypto.randomUUID(),
   name: 'United Starship',
-  // The brand mark, redrawn as vector: the courier's flat delta hull seen from above, with
-  // the amber cockpit and twin amber exhausts. Same ship as the emblem and the 3D mascot.
-  icon: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%23141a25'/><path d='M32 8 40 22 46 32 51 44 40 41 36 52 32 45 28 52 24 41 13 44 18 32 24 22Z' fill='%239fb0c4'/><path d='M32 8 36 15 35 44 32 45 29 44 28 15Z' fill='%23eaf2fb'/><path d='M46 32 51 44 44 42 43 34Z' fill='%23eaf2fb'/><path d='M18 32 13 44 20 42 21 34Z' fill='%23eaf2fb'/><path d='M32 15 34 20 34 25 30 25 30 20Z' fill='%23ffc400'/><rect x='24' y='40' width='5' height='4' fill='%23ffc400'/><rect x='35' y='40' width='5' height='4' fill='%23ffc400'/></svg>",
+  // Base64 rather than raw markup: an unencoded SVG data URI carries `<`, `>`, `#`, quotes
+  // and spaces, which some consumers and CSP paths mangle or reject outright.
+  icon: `data:image/svg+xml;base64,${btoa(ICON_SVG)}`,
   rdns: 'inc.callister.unitedstarship',
 });
 
