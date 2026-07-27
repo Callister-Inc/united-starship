@@ -3,7 +3,7 @@ import { shortAddress } from './shared';
 import { NETWORK_CATALOG, TOKEN_CATALOG, catalogTokensForChain, type CatalogNetwork } from './catalog';
 import { formatAllowance, formatExpiry, kindLabel, revokeCall, type ApprovalRow, type ApprovalScanRecord, type ApprovalTxState } from './approvals';
 import { explorerTxUrl, formatFee, formatGasPrice, sendRecordLabel, type SendAssetKind, type SendQuote, type SendRecord } from './send';
-import type { NftItem, NftScanRecord } from './nfts';
+import { describeScanFailure, isShortHistoryChain, type NftItem, type NftScanRecord } from './nfts';
 
 type Hex = `0x${string}`;
 
@@ -25,6 +25,8 @@ type UiState = {
   nativeBalance: { raw: Hex; formatted: string } | null;
   tokenBalances: Record<string, { raw?: Hex; formatted?: string; error?: string }>;
   accountBalances: Record<string, { raw: Hex; formatted: string } | null>;
+  /** Ids of networks that differ from the bundled defaults. */
+  customisedNetworks?: string[];
 };
 
 type ApprovalsState = {
@@ -34,6 +36,7 @@ type ApprovalsState = {
   rpcUrl: string;
   scanning: boolean;
   busy: boolean;
+  stale?: boolean;
   record: ApprovalScanRecord | null;
 };
 
@@ -61,7 +64,7 @@ type SendForm = {
 
 // view routing
 let view: 'main' | 'create' | 'import' | 'reveal-seed' | 'reveal-key' | 'send' = 'main';
-let tab: 'tokens' | 'nfts' | 'sites' | 'approvals' = 'tokens';
+let tab: 'tokens' | 'nfts' | 'activity' | 'sites' | 'approvals' = 'tokens';
 let menu: 'none' | 'account' | 'network' = 'none';
 let feedback = '';
 let feedbackError = false;
@@ -78,8 +81,14 @@ let approvalConfirm: { ids: string[]; kind: 'revoke' } | null = null;
 let approvalEdit: string | null = null; // row id whose inline "set an exact allowance" form is open
 let approvalPoll: ReturnType<typeof setTimeout> | null = null;
 
+// network editor: which row is expanded, and which networks differ from their shipped defaults
+let networkEdit: string | null = null;
+let networksCustomised = new Set<string>();
+// explicit balance refresh
+let refreshing = false;
+
 // nfts tab (same detached-scan contract as approvals)
-type NftsState = { key: string; owner: Hex; chainId: Hex; rpcUrl: string; scanning: boolean; record: NftScanRecord | null };
+type NftsState = { key: string; owner: Hex; chainId: Hex; rpcUrl: string; scanning: boolean; stale?: boolean; record: NftScanRecord | null };
 let nfts: NftsState | null = null;
 let nftsLoading = false;
 let nftRange = 'auto';
@@ -126,6 +135,7 @@ async function refresh(message = '') {
   if (message) setFeedback(message);
   try {
     state = await call<UiState>('GET_STATE');
+    networksCustomised = new Set(state.customisedNetworks ?? []);
     render();
     // The approvals record is keyed by (chain, RPC, account), so any state change that can
     // switch those has to re-read it. Send records are filtered the same way.
@@ -167,6 +177,20 @@ function tokenIcon(token: { symbol: string; logo?: string }, size = 30): string 
   if (token.logo) return `<img class="netlogo" style="width:${size}px;height:${size}px" src="${escapeHtml(token.logo)}" alt="" />`;
   const letter = escapeHtml((token.symbol || '?').trim().charAt(0).toUpperCase());
   return `<span class="netlogo glyph" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.42)}px">${letter}</span>`;
+}
+
+/**
+ * The endpoint's host, for the network pill. chainId cannot identify a chain - a fork
+ * happily reports 0x1 while being something else entirely - so the endpoint is the only
+ * thing that tells the user which chain they are reading and signing against. That makes it
+ * safety information, and it belongs in the primary sightline rather than buried.
+ */
+function rpcHost(rpcUrl: string): string {
+  try {
+    return new URL(rpcUrl).host;
+  } catch {
+    return rpcUrl;
+  }
 }
 
 function wordmark(): string {
@@ -371,27 +395,77 @@ function accountMenuView(current: UiState): string {
 
 // --- network switcher ----------------------------------------------------
 
-function networkMenuView(current: UiState): string {
-  // Each configured network shows the endpoint it will actually talk to. This is where the
-  // active RPC URL lives now that the balance card no longer carries it - the thing the
-  // caution bar asks you to verify has to stay one tap away, and copyable.
-  const configured = current.networks.map((network) => {
-    const isActive = network.id === current.activeNetworkId;
-    return `
-      <div class="net-row ${isActive ? 'active' : ''}">
-        <div class="net-row-main">
-          <button class="net-pick" data-switch-network="${escapeHtml(network.id)}">
-            ${networkIcon(network)}
-            <span class="net-meta"><span class="net-name">${escapeHtml(network.name)}</span><span class="address">chain ${escapeHtml(network.chainId)} · ${escapeHtml(network.symbol)}</span></span>
-            ${isActive ? '<span class="check">✓</span>' : ''}
-          </button>
-          <button class="small danger" data-remove-network="${escapeHtml(network.id)}">Remove</button>
+function networkRowHtml(network: NetworkConfig, current: UiState): string {
+  const isActive = network.id === current.activeNetworkId;
+  const open = networkEdit === network.id;
+  const rpcUrls = network.rpcUrls ?? [network.rpcUrl];
+  const customised = Boolean(network.catalogKey) && networksCustomised.has(network.id);
+  return `
+    <div class="net-row ${isActive ? 'active' : ''}">
+      <div class="net-row-main">
+        <button class="net-pick" data-switch-network="${escapeHtml(network.id)}">
+          ${networkIcon(network)}
+          <span class="net-meta"><span class="net-name">${escapeHtml(network.name)}</span><span class="address">chain ${escapeHtml(network.chainId)} · ${escapeHtml(network.symbol)}${customised ? ' · edited' : ''}</span></span>
+          ${isActive ? '<span class="check">✓</span>' : ''}
+        </button>
+        <button class="small secondary" data-edit-network="${escapeHtml(network.id)}">${open ? 'Close' : 'Edit'}</button>
+      </div>
+      ${open ? '' : `<div class="net-rpc">${copyChip(network.rpcUrl, { display: network.rpcUrl, title: 'Copy RPC URL' })}</div>`}
+      ${open ? networkEditHtml(network, rpcUrls, customised) : ''}
+    </div>`;
+}
+
+/**
+ * The editor. Network scalars are editable for every network, catalog ones included; RPC
+ * entries are add/remove only - an endpoint is immutable, matching how MetaMask models it -
+ * and one of them is selected as the network's active endpoint.
+ */
+function networkEditHtml(network: NetworkConfig, rpcUrls: string[], customised: boolean): string {
+  return `
+    <div class="net-edit">
+      <p class="muted dim net-edit-head">RPC endpoints <span class="dim">select one; entries are added and removed, not edited</span></p>
+      <div class="rpc-list">
+        ${rpcUrls.map((url) => {
+          const selected = url === network.rpcUrl;
+          return `
+            <div class="rpc-row ${selected ? 'selected' : ''}">
+              <button class="rpc-pick" data-select-rpc="${escapeHtml(`${network.id}|${url}`)}" title="${selected ? 'In use' : 'Use this endpoint'}">
+                <span class="rpc-dot" aria-hidden="true"></span>
+                <span class="address">${escapeHtml(url)}</span>
+              </button>
+              ${rpcUrls.length > 1 ? `<button class="icon-btn danger" data-remove-rpc="${escapeHtml(`${network.id}|${url}`)}" title="Remove this endpoint" aria-label="Remove this endpoint">×</button>` : ''}
+            </div>`;
+        }).join('')}
+      </div>
+      <form class="net-rpc-form" data-rpc-form="${escapeHtml(network.id)}">
+        <input name="rpcUrl" type="url" required placeholder="Add an endpoint: https://… or http://127.0.0.1:8545" />
+        <button class="small secondary">Add</button>
+      </form>
+      <form class="net-edit-form stack" data-network-form="${escapeHtml(network.id)}">
+        <label>Name<input name="name" required value="${escapeHtml(network.name)}" /></label>
+        <div class="row">
+          <label>Chain ID<input name="chainId" required value="${escapeHtml(network.chainId)}" /></label>
+          <label>Symbol<input name="symbol" required value="${escapeHtml(network.symbol)}" /></label>
         </div>
-        <div class="net-rpc">${copyChip(network.rpcUrl, { display: network.rpcUrl, title: 'Copy RPC URL' })}</div>
-      </div>`;
-  }).join('');
-  const configuredChainIds = new Set(current.networks.map((n) => `${n.chainId}|${n.rpcUrl}`));
-  const suggestions = NETWORK_CATALOG.filter((n) => !configuredChainIds.has(`${n.chainId}|${n.rpcUrl}`));
+        <label>Explorer <span class="dim">optional</span><input name="explorer" type="url" value="${escapeHtml(network.explorer ?? '')}" placeholder="https://etherscan.io" /></label>
+        <div class="row">
+          ${network.catalogKey ? `<button type="button" class="small secondary" data-reset-network="${escapeHtml(network.id)}" ${customised ? '' : 'disabled'}>${customised ? 'Reset to default' : 'Unchanged'}</button>` : ''}
+          <button type="submit" class="small">Save network</button>
+        </div>
+      </form>
+      ${network.catalogKey
+        ? '<p class="muted dim">This is a bundled network. Anything you leave alone keeps tracking the shipped defaults; anything you change is yours and survives an update. Reset puts it all back.</p>'
+        : ''}
+    </div>`;
+}
+
+function networkMenuView(current: UiState): string {
+  const configured = current.networks.map((network) => networkRowHtml(network, current)).join('');
+  const configuredKeys = new Set(current.networks.flatMap((n) => [
+    ...(n.catalogKey ? [`key:${n.catalogKey}`] : []),
+    ...(n.rpcUrls ?? [n.rpcUrl]).map((url) => `${n.chainId}|${url}`),
+  ]));
+  const suggestions = NETWORK_CATALOG.filter((n) => !configuredKeys.has(`key:${n.key}`) && !configuredKeys.has(`${n.chainId}|${n.rpcUrl}`));
   const catalog = suggestions.map((network) => `
     <button class="net-pick catalog" data-add-network="${escapeHtml(network.key)}">
       ${networkIcon(network)}
@@ -403,7 +477,7 @@ function networkMenuView(current: UiState): string {
     ${feedbackHtml()}
     <h2>Your networks</h2>
     <div class="net-list">${configured}</div>
-    ${catalog ? `<h2>Common networks</h2><div class="net-list">${catalog}</div>` : ''}
+    ${catalog ? `<h2>Common networks</h2><div class="net-list">${catalog}</div><p class="muted dim">Added networks stay editable - point one at your own node or a fork whenever you like.</p>` : ''}
     <h2>Add a network</h2>
     <form id="network-form" class="stack card">
       <input name="name" required placeholder="Name, e.g. Ethereum" />
@@ -516,28 +590,53 @@ function sendView(current: UiState): string {
     <p class="muted dim">The recipient is checked for shape and EIP-55 checksum only. There is no address book, no name resolution and no scam list: verify the address and the network yourself.</p>`;
 }
 
-/** The pending/confirmed strip under the balance card. */
-function sendActivityHtml(current: UiState): string {
-  const records = sends?.records ?? [];
-  if (!records.length) return '';
-  return `<div class="act-list">${records.slice(0, 3).map((record) => {
-    const url = record.hash ? explorerTxUrl(sends?.explorer, record.hash) : undefined;
-    const state = record.status === 'confirmed' ? 'ok' : record.status === 'failed' ? 'bad' : 'pending';
-    const label = record.status === 'confirmed' ? 'Confirmed' : record.status === 'failed' ? 'Failed' : record.status === 'signing' ? 'Signing…' : 'Pending';
-    return `
-      <div class="act-row ${state}">
-        <span class="act-dot"></span>
-        <span class="act-meta">
-          <span class="act-title">${escapeHtml(`${label} · ${sendRecordLabel(record)}`)}</span>
-          <span class="address">to ${escapeHtml(shortAddress(record.to))}${record.blockNumber ? ` · block ${record.blockNumber.toLocaleString()}` : ''}</span>
-          ${record.error ? `<span class="act-err">${escapeHtml(record.error)}</span>` : ''}
-        </span>
-        ${record.hash ? `<span class="act-hash">${copyChip(record.hash, { title: 'Copy transaction hash' })}${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener" class="act-link" title="Open in the block explorer">↗</a>` : ''}</span>` : ''}
-      </div>`;
-  }).join('')}${current.keyring.unlocked ? '' : ''}</div>`;
+/** How many sends are still in flight, for the at-a-glance indicator. */
+function pendingSendCount(): number {
+  return (sends?.records ?? []).filter((record) => record.status === 'pending' || record.status === 'signing').length;
 }
 
-// --- unlocked wallet -----------------------------------------------------
+function activityRowHtml(record: SendRecord): string {
+  const url = record.hash ? explorerTxUrl(sends?.explorer, record.hash) : undefined;
+  // A send is recorded locally, so after an endpoint switch it may not exist on the new
+  // chain. Saying so beats leaving a stale "Confirmed" standing.
+  const state = record.notFound ? 'unknown' : record.status === 'confirmed' ? 'ok' : record.status === 'failed' ? 'bad' : 'pending';
+  const label = record.notFound ? 'Not found on this endpoint'
+    : record.status === 'confirmed' ? 'Confirmed' : record.status === 'failed' ? 'Failed' : record.status === 'signing' ? 'Signing…' : 'Pending';
+  return `
+    <div class="act-row ${state}">
+      <span class="act-dot"></span>
+      <span class="act-meta">
+        <span class="act-title">${escapeHtml(`${label} · ${sendRecordLabel(record)}`)}</span>
+        <span class="address">to ${escapeHtml(shortAddress(record.to))}${record.blockNumber ? ` · block ${record.blockNumber.toLocaleString()}` : ''}</span>
+        ${record.notFound ? '<span class="act-err">This endpoint does not know this transaction. It was sent from this wallet, but the chain now selected has no record of it.</span>' : ''}
+        ${record.error && !record.notFound ? `<span class="act-err">${escapeHtml(record.error)}</span>` : ''}
+      </span>
+      ${record.hash ? `<span class="act-hash">${copyChip(record.hash, { title: 'Copy transaction hash' })}${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener" class="act-link" title="Open in the block explorer">↗</a>` : ''}</span>` : ''}
+    </div>`;
+}
+
+/**
+ * Transactions this wallet sent from the active account on the active network, newest first.
+ * This is the wallet's own record, not chain history: it is what was signed here, which is
+ * why it needs no indexer. A send still in flight is also flagged on the tab itself, so
+ * navigating away never loses track of it.
+ */
+function activityTab(current: UiState): string {
+  const records = sends?.records ?? [];
+  const pending = pendingSendCount();
+  if (!records.length) {
+    return `
+      <h2>Activity</h2>
+      <p class="muted">Nothing sent from this account on ${escapeHtml(current.activeNetwork.name)} yet. Transfers you make from this wallet appear here, newest first, with their hash.</p>
+      <p class="muted dim">This is the wallet's own record of what it signed and broadcast - not the account's full chain history, which would need an indexer this wallet deliberately does not use.</p>`;
+  }
+  return `
+    <h2>Activity${pending ? ` <span class="tag known">${num(pending)} in flight</span>` : ''}</h2>
+    <div class="act-list scroll">${records.map(activityRowHtml).join('')}</div>
+    <p class="muted dim">Sent from this wallet on ${escapeHtml(current.activeNetwork.name)}, newest first. This is what was signed and broadcast here, not the account's full chain history.</p>`;
+}
+
+// --- unlocked wallet ---// --- unlocked wallet -----------------------------------------------------
 
 function tokensTab(current: UiState): string {
   const watched = current.tokens.filter((token) => token.networkId === current.activeNetworkId);
@@ -669,19 +768,38 @@ function nftsTab(current: UiState): string {
       ${record.forkBlock ? `<span class="pill mono">fork @ ${num(record.forkBlock)}</span>` : ''}
     </div>` : '';
 
+  // A scan that FAILED is not an empty result. When it errors, the screen shows the failure
+  // and what to do about it - never "no NFTs found", which would be the wallet asserting
+  // something it did not actually establish.
+  const failed = record?.status === 'error';
+  const failure = failed ? describeScanFailure(record?.error) : null;
+  const shortHistory = isShortHistoryChain({ latestBlock: record?.toBlock, forkBlock: record?.forkBlock });
+
   const statusLine = !record ? ''
-    : record.status === 'error' ? `<div class="error">Scan failed: ${escapeHtml(record.error ?? 'unknown error')}</div>`
+    : failed && failure ? `
+      <div class="error">${escapeHtml(failure.summary)}</div>
+      <p class="muted dim">${escapeHtml(failure.hint)}</p>
+      <details class="raw"><summary>What the RPC said</summary><pre>${escapeHtml(record.error ?? 'unknown error')}</pre></details>`
       : record.status === 'interrupted' ? `<div class="error">The scan stopped when the service worker was evicted at block ${num(record.cursor)}. Rescan to finish it.</div>`
         : record.status === 'cancelled' ? '<p class="muted dim">Scan cancelled - results below are partial.</p>'
           : '';
 
+  // On a long-lived chain a bounded window covers hours of a history measured in years, so
+  // an old holding is simply out of range however well the sweep runs. Say so plainly and
+  // point at the path that does work.
+  const rangeNote = record && !failed && !scanning && !shortHistory
+    ? `<p class="muted dim">This is a long-running chain: the scan covered blocks ${num(record.fromBlock)}–${num(record.toBlock)}, which is a small slice of its history. Anything acquired before that window will not be found this way - add it by contract address below, or select an RPC that allows deep <span class="address">eth_getLogs</span> and widen the range.</p>`
+    : '';
+
   const body = !record
-    ? '<p class="muted">Nothing scanned yet on this network. A scan sweeps <span class="address">eth_getLogs</span> on your configured RPC for NFT transfers into this account, then re-reads <span class="address">ownerOf</span> / <span class="address">balanceOf</span> so only what you still hold is listed.</p>'
+    ? '<p class="muted">Nothing scanned yet on this network. A scan sweeps <span class="address">eth_getLogs</span> on your configured RPC for NFT transfers into this account, then re-reads <span class="address">ownerOf</span> / <span class="address">balanceOf</span> so only what you still hold is listed. That works well on a fork or a local chain; on a long-lived L1 it only covers a recent window, and the endpoint must allow historical log queries.</p>'
     : scanning
       ? scanProgressHtml(record)
       : items.length
         ? `<div class="nft-grid">${items.map(nftCardHtml).join('')}</div>`
-        : `<p class="muted">No NFTs found${record.totalBlocks > 0 ? ` in blocks ${num(record.fromBlock)}–${num(record.toBlock)}` : ''}. Widen the range, or add a collection by address below.</p>`;
+        : failed
+          ? ''
+          : `<p class="muted">No NFTs found in blocks ${num(record.fromBlock)}–${num(record.toBlock)}${shortHistory ? '' : ' - a recent slice of this chain'}. ${shortHistory ? 'Widen the range, or add' : 'Add'} a collection by address below.</p>`;
 
   const budgetNote = [
     items.length > 60 ? 'Metadata was read for the first 60 items; the rest list by collection and token ID.' : '',
@@ -693,9 +811,11 @@ function nftsTab(current: UiState): string {
     ${controls}
     ${summary}
     ${statusLine}
+    ${info.stale && record ? `<div class="send-warn">These results were discovered against a different RPC endpoint. Balances and allowances above are re-read live, but the discovery itself is not - rescan to trust what is listed.</div>` : ''}
     ${body}
+    ${rangeNote}
     ${budgetNote}
-    <h2>Add by contract address</h2>
+    <h2>Add by contract address${failed || (record && !shortHistory) ? ' <span class="tag known">recommended here</span>' : ''}</h2>
     <form id="nft-form" class="stack card">
       <input name="address" required pattern="0x[0-9a-fA-F]{40}" placeholder="Collection contract address" />
       <input name="tokenId" inputmode="numeric" placeholder="Token ID (required for ERC-1155)" />
@@ -873,7 +993,10 @@ function approvalsTab(current: UiState): string {
     </div>` : '';
 
   const statusLine = !record ? ''
-    : record.status === 'error' ? `<div class="error">Scan failed: ${escapeHtml(record.error ?? 'unknown error')}</div>`
+    : record.status === 'error' ? `
+      <div class="error">${escapeHtml(describeScanFailure(record.error).summary)}</div>
+      <p class="muted dim">${escapeHtml(describeScanFailure(record.error).hint.replace('add the collection by contract address below, which needs no archive access', 'or narrow the range'))}</p>
+      <details class="raw"><summary>What the RPC said</summary><pre>${escapeHtml(record.error ?? 'unknown error')}</pre></details>`
       : record.status === 'interrupted' ? `<div class="error">The scan stopped when the service worker was evicted at block ${num(record.cursor)}. Rescan to finish it.</div>`
         : record.status === 'cancelled' ? '<p class="muted dim">Scan cancelled - results below are partial.</p>'
           : '';
@@ -884,7 +1007,10 @@ function approvalsTab(current: UiState): string {
       ? scanProgressHtml(record)
       : rows.length
         ? `<div class="apr-list">${rows.map((row) => approvalRowHtml(row, current, record.txs.find((tx) => tx.id === row.id))).join('')}</div>`
-        : `<p class="muted">No live approvals found in blocks ${num(record.fromBlock)}–${num(record.toBlock)}. Widen the range if you expect older ones.</p>`;
+        // A failed scan established nothing, so it must not be reported as "none found".
+        : record.status === 'error'
+          ? ''
+          : `<p class="muted">No live approvals found in blocks ${num(record.fromBlock)}–${num(record.toBlock)}. Widen the range if you expect older ones.</p>`;
 
   const batch = approvalSelection.size ? `
     <div class="apr-batch">
@@ -898,6 +1024,7 @@ function approvalsTab(current: UiState): string {
     ${controls}
     ${summary}
     ${statusLine}
+    ${info.stale && record ? `<div class="send-warn">These results were discovered against a different RPC endpoint. Balances and allowances above are re-read live, but the discovery itself is not - rescan to trust what is listed.</div>` : ''}
     ${record ? approvalConfirmHtml(record, current) : ''}
     ${body}
     ${batch}
@@ -911,28 +1038,41 @@ function walletView(current: UiState): string {
   return `
     ${feedbackHtml()}
     <div class="wallet-bar">
-      <button class="acct-switch" id="open-accounts">
-        ${active ? identicon(active.address, 24) : ''}
-        <span class="acct-switch-meta"><span class="acct-name">${escapeHtml(active?.name ?? 'Account')}</span><span class="address">${escapeHtml(active ? shortAddress(active.address) : '')}</span></span>
+      <button class="hdr-pick" id="open-accounts">
+        ${active ? identicon(active.address, 22) : ''}
+        <span class="hdr-meta"><span class="hdr-name">${escapeHtml(active?.name ?? 'Account')}</span><span class="address">${escapeHtml(active ? shortAddress(active.address) : '')}</span></span>
         <span class="caret">▾</span>
       </button>
-      <button class="net-switch" id="open-networks">${networkIcon(current.activeNetwork, 18)}<span>${escapeHtml(current.activeNetwork.name)}</span><span class="caret">▾</span></button>
+      <button class="hdr-pick" id="open-networks" title="${escapeHtml(`${current.activeNetwork.name} · chain ${current.activeNetwork.chainId}\nReading from ${current.activeNetwork.rpcUrl}`)}">
+        ${networkIcon(current.activeNetwork, 22)}
+        <span class="hdr-meta"><span class="hdr-name">${escapeHtml(current.activeNetwork.name)}</span><span class="address hdr-rpc">${escapeHtml(rpcHost(current.activeNetwork.rpcUrl))}</span></span>
+        <span class="caret">▾</span>
+      </button>
     </div>
     <div class="card balance-card">
       <button class="copy-addr" id="copy-address" title="Copy address">${escapeHtml(active ? shortAddress(active.address) : '')} <span class="copy-ico">⧉</span></button>
       ${bal ? `<div class="balance">${fmtBalance(bal.formatted)}<span class="sym">${escapeHtml(current.activeNetwork.symbol)}</span></div>` : `<div class="balance rpc-down">RPC unavailable</div>`}
-      <div class="balance-actions"><button class="small" id="open-send">Send</button></div>
+      <div class="balance-actions">
+        <button class="small" id="open-send">Send</button>
+        <button class="icon-btn${refreshing ? ' busy' : ''}" id="refresh-balances" title="Re-read balances from ${escapeHtml(current.activeNetwork.rpcUrl)}" aria-label="Refresh balances" ${refreshing ? 'disabled' : ''}>↻</button>
+      </div>
+      <p class="muted dim bal-src">${refreshing ? 'Reading from' : 'Balances from'} ${copyChip(current.activeNetwork.rpcUrl, { display: current.activeNetwork.rpcUrl, title: 'Copy the endpoint these numbers were read from' })}<span class="dim">chain ${escapeHtml(current.activeNetwork.chainId)}</span></p>
     </div>
-    ${sendActivityHtml(current)}
-    <nav class="tabs">
-      ${([['tokens', 'Tokens'], ['nfts', 'NFTs'], ['sites', 'Sites'], ['approvals', 'Approvals']] as const)
-        .map(([name, label]) => `<button data-tab="${name}" class="${tab === name ? 'active' : ''}">${label}</button>`).join('')}
+    <nav class="tabs five">
+      ${([['tokens', 'Tokens'], ['nfts', 'NFTs'], ['activity', 'Activity'], ['sites', 'Sites'], ['approvals', 'Approvals']] as const)
+        .map(([name, label]) => {
+          // A send in flight is flagged on the tab itself, so it stays discoverable from
+          // any other tab once the under-balance strip is gone.
+          const badge = name === 'activity' && pendingSendCount() ? '<span class="tab-dot" aria-hidden="true"></span>' : '';
+          return `<button data-tab="${name}" class="${tab === name ? 'active' : ''}"${name === 'activity' && pendingSendCount() ? ` title="${num(pendingSendCount())} transaction${pendingSendCount() === 1 ? '' : 's'} in flight"` : ''}>${label}${badge}</button>`;
+        }).join('')}
     </nav>
     <div class="tab-body">${
       tab === 'tokens' ? tokensTab(current)
         : tab === 'nfts' ? nftsTab(current)
-          : tab === 'sites' ? sitesTab(current)
-            : approvalsTab(current)}</div>`;
+          : tab === 'activity' ? activityTab(current)
+            : tab === 'sites' ? sitesTab(current)
+              : approvalsTab(current)}</div>`;
 }
 
 // --- render + bind -------------------------------------------------------
@@ -1005,6 +1145,14 @@ async function copyValue(value: string) {
   render();
   copiedTimer = setTimeout(() => { copiedValue = null; copiedTimer = null; render(); }, 1500);
 }
+
+/** `id|rpcUrl` - the id is a UUID, so the first `|` is the separator and the URL keeps any others. */
+function splitOnce(value: string): [string, string] {
+  const at = value.indexOf('|');
+  return at < 0 ? [value, ''] : [value.slice(0, at), value.slice(at + 1)];
+}
+
+const cssEscape = (value: string) => value.replace(/["\\]/g, '\\$&');
 
 function bindCopyChips() {
   document.querySelectorAll<HTMLElement>('[data-copy-value]').forEach((element) => element.addEventListener('click', () => {
@@ -1126,16 +1274,97 @@ function bindAccountMenu() {
 
 function bindNetworkMenu() {
   if (menu !== 'network') return;
-  onClick('#menu-close', () => { menu = 'none'; feedback = ''; render(); });
-  onData('[data-switch-network]', (id) => call('NETWORK_SWITCH', { id }).then(() => { menu = 'none'; }));
+  onClick('#menu-close', () => { menu = 'none'; networkEdit = null; feedback = ''; render(); });
+  onData('[data-switch-network]', (id) => call('NETWORK_SWITCH', { id }).then(() => { menu = 'none'; networkEdit = null; }));
   onData('[data-remove-network]', (id) => call('NETWORK_REMOVE', { id }));
   onData('[data-add-network]', async (key) => {
     const network = NETWORK_CATALOG.find((n) => n.key === key) as CatalogNetwork;
-    const added = await call<{ id: string }>('NETWORK_ADD', { name: network.name, chainId: network.chainId, rpcUrl: network.rpcUrl, symbol: network.symbol, explorer: network.explorer, logo: network.logo });
+    // catalogKey keeps its provenance, so the added network stays resettable to the
+    // shipped defaults however much it is later edited.
+    const added = await call<{ id: string }>('NETWORK_ADD', { catalogKey: network.key, name: network.name, chainId: network.chainId, rpcUrl: network.rpcUrl, symbol: network.symbol, explorer: network.explorer, logo: network.logo });
     await call('NETWORK_SWITCH', { id: added.id });
     menu = 'none';
   });
+
+  // --- the per-network editor ---
+  onData('[data-edit-network]', (id) => { networkEdit = networkEdit === id ? null : id; feedback = ''; render(); return false; });
+  onData('[data-reset-network]', async (id) => {
+    await call('NETWORK_RESET', { id });
+    void refreshBalances('Network reset to the bundled defaults.');
+    return false;
+  });
+  // An RPC entry is immutable: it is selected, added or removed, never rewritten.
+  onData('[data-select-rpc]', async (value) => {
+    const [id, rpcUrl] = splitOnce(value);
+    await call('NETWORK_RPC_SELECT', { id, rpcUrl });
+    // Close back to the wallet, the way switching networks does: "applies immediately" is
+    // only true if you can see the balance it applied to.
+    menu = 'none';
+    networkEdit = null;
+    void refreshBalances(`Now reading from ${rpcUrl}.`);
+    return false;
+  });
+  onData('[data-remove-rpc]', async (value) => {
+    const [id, rpcUrl] = splitOnce(value);
+    await call('NETWORK_RPC_REMOVE', { id, rpcUrl });
+    void refreshBalances('Endpoint removed.');
+    return false;
+  });
+  document.querySelectorAll<HTMLFormElement>('[data-rpc-form]').forEach((form) => onSubmit(`[data-rpc-form="${cssEscape(form.dataset.rpcForm ?? '')}"]`, async (values) => {
+    await call('NETWORK_RPC_ADD', { id: form.dataset.rpcForm, rpcUrl: values.rpcUrl });
+    await refresh('Endpoint added. Select it to start reading from it.');
+  }));
+  document.querySelectorAll<HTMLFormElement>('[data-network-form]').forEach((form) => onSubmit(`[data-network-form="${cssEscape(form.dataset.networkForm ?? '')}"]`, async (values) => {
+    await call('NETWORK_UPDATE', { id: form.dataset.networkForm, name: values.name, chainId: values.chainId, symbol: values.symbol, explorer: values.explorer });
+    await refreshBalances('Network saved.');
+  }));
   onSubmit('#network-form', async (values) => { const network = await call<{ id: string }>('NETWORK_ADD', values); await call('NETWORK_SWITCH', { id: network.id }); menu = 'none'; await refresh('Network added and selected.'); });
+}
+
+/**
+ * Re-read native and token balances from the endpoint currently selected. Nothing is cached
+ * on either side - GET_STATE issues fresh `eth_getBalance` / `balanceOf` calls against the
+ * active network every time - so this is simply a re-read, shown as one while it runs.
+ */
+type ChainRefresh = { tokens: number; nfts: number; approvals: number; txs: number; txsNotFound: number; scansStale: boolean };
+
+/**
+ * Re-read the CHEAP chain-scoped set from the endpoint currently selected: native and token
+ * balances, ownership of NFTs already listed, allowances already discovered, and receipts for
+ * transactions already recorded. It deliberately does NOT start a discovery sweep - those are
+ * expensive `eth_getLogs` walks and stay on their own Rescan button.
+ */
+async function refreshBalances(prefix?: string): Promise<void> {
+  if (refreshing) return;
+  refreshing = true;
+  render();
+  let summary: ChainRefresh | null = null;
+  try {
+    summary = await call<ChainRefresh>('CHAIN_REFRESH').catch(() => null);
+    // A changed number after an endpoint switch must be explainable, not mysterious: say
+    // which endpoint is now being read and what was re-read from it.
+    await refresh(prefix ? `${prefix} ${refreshSummary(summary)}` : refreshSummary(summary));
+  } finally {
+    refreshing = false;
+    render();
+    if (tab === 'approvals') void loadApprovals();
+    if (tab === 'nfts') void loadNfts();
+    void loadSends();
+  }
+}
+
+/** Say what was actually re-read, rather than a generic "refreshed". */
+function refreshSummary(summary: ChainRefresh | null): string {
+  if (!summary) return 'Balances re-read from the active RPC.';
+  const parts = ['balances'];
+  if (summary.tokens) parts.push(`${num(summary.tokens)} token balance${summary.tokens === 1 ? '' : 's'}`);
+  if (summary.nfts) parts.push(`${num(summary.nfts)} NFT${summary.nfts === 1 ? '' : 's'}`);
+  if (summary.approvals) parts.push(`${num(summary.approvals)} approval${summary.approvals === 1 ? '' : 's'}`);
+  if (summary.txs) parts.push(`${num(summary.txs)} transaction${summary.txs === 1 ? '' : 's'}`);
+  const tail = summary.txsNotFound
+    ? ` ${num(summary.txsNotFound)} transaction${summary.txsNotFound === 1 ? ' is' : 's are'} unknown to this endpoint.`
+    : '';
+  return `Re-read ${parts.join(', ')} from the active RPC.${tail}`;
 }
 
 // --- send: compose, quote, submit, track ---------------------------------
@@ -1266,6 +1495,7 @@ function bindSend() {
       const record = await call<SendRecord>('SEND_SUBMIT', sendParams(form));
       send = null;
       view = 'main';
+      tab = 'activity'; // land on the record of what was just broadcast
       sends = null; // force the next poll to treat this as the first sighting
       if (record.status === 'failed') {
         setFeedback(record.error ?? 'The transaction could not be broadcast.', true);
@@ -1486,6 +1716,7 @@ function bindWallet() {
   onClick('#open-networks', () => { menu = 'network'; feedback = ''; render(); });
   onClick('#copy-address', () => state?.keyring.address && void copy(state.keyring.address, 'Address copied.'));
   onClick('#open-send', () => openSend({ kind: 'native' }));
+  onClick('#refresh-balances', () => void refreshBalances());
   onData('[data-send-token]', (address) => { openSend({ kind: 'erc20', asset: address as Hex }); return false; });
   onData('[data-remove-token]', (id) => call('TOKEN_REMOVE', { id }));
   onData('[data-revoke]', (origin) => call('PERMISSION_REVOKE', { origin }));

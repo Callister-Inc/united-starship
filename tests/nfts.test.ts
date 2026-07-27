@@ -6,6 +6,8 @@ import {
   TOPIC_TRANSFER_BATCH,
   TOPIC_TRANSFER_SINGLE,
   applyErc1155IdTemplate,
+  describeScanFailure,
+  isShortHistoryChain,
   confirmOwnership,
   decodeTransferLog,
   isDataUri,
@@ -515,5 +517,41 @@ describe('sortNftItems', () => {
       item(NFT_B, '1', 'Remotes'),
     ]);
     expect(sorted.map((entry) => `${entry.collectionName}#${entry.tokenId}`)).toEqual(['Remotes#1', 'Starships#9', 'Starships#10']);
+  });
+});
+
+describe('reporting a failed scan', () => {
+  it('recognises an RPC refusing archive log queries, and says what to do', () => {
+    // The wording publicnode actually returns behind an HTTP 403.
+    const failure = describeScanFailure('RPC HTTP 403: Forbidden - Archive requests require a personal token. Get one at: https://www.allnodes.com/publicnode');
+    expect(failure.kind).toBe('archive');
+    expect(failure.summary).toMatch(/archive/i);
+    expect(failure.hint).toMatch(/add one to this network|contract address/i);
+  });
+
+  it('separates a rate limit from an unreachable endpoint from anything else', () => {
+    expect(describeScanFailure('RPC HTTP 429: Too Many Requests').kind).toBe('rate-limit');
+    expect(describeScanFailure('Failed to fetch').kind).toBe('unreachable');
+    expect(describeScanFailure('The operation timed out').kind).toBe('unreachable');
+    expect(describeScanFailure('something odd').kind).toBe('other');
+    expect(describeScanFailure(undefined).kind).toBe('other');
+  });
+
+  it('always offers a next step, whatever went wrong', () => {
+    for (const message of ['archive plan required', 'HTTP 429', 'Failed to fetch', 'nonsense', undefined]) {
+      expect(describeScanFailure(message).hint.length).toBeGreaterThan(10);
+    }
+  });
+});
+
+describe('whether a log sweep can realistically find anything', () => {
+  it('treats a fork or a local chain as fully scannable', () => {
+    expect(isShortHistoryChain({ forkBlock: 21_000_000, latestBlock: 21_000_050 })).toBe(true);
+    expect(isShortHistoryChain({ latestBlock: 12 })).toBe(true);
+  });
+
+  it('treats a long-lived L1 as one a bounded window cannot cover', () => {
+    // The captain's case: mainnet at ~25.6M blocks, a 5,000-block window is ~17 hours.
+    expect(isShortHistoryChain({ latestBlock: 25_620_956 })).toBe(false);
   });
 });

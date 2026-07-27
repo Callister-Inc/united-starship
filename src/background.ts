@@ -16,9 +16,23 @@ import {
 import { probeToken, readTokenBalance } from './token';
 import { classifyProviderMethod } from './provider-router';
 import { decodeCalldata } from './decode';
-import { catalogTokensForChain } from './catalog';
+import { NETWORK_CATALOG, catalogTokensForChain } from './catalog';
+import {
+  addRpcUrl,
+  applyNetworkEdit,
+  backfillCatalogKeys,
+  isCustomised,
+  migrateStoredNetwork,
+  removeRpcUrl,
+  resetNetwork,
+  resolveNetwork,
+  selectRpcUrl,
+  storedFromCatalog,
+  type StoredNetwork,
+} from './networks';
 import {
   DEFAULT_CHUNK_SIZE,
+  mapLimit,
   refreshRow,
   resolveScanRange,
   revokeCall,
@@ -73,11 +87,30 @@ const approvalResolvers = new Map<string, ApprovalResolution>();
 async function ensureState(): Promise<void> {
   const state = await chrome.storage.local.get([STORAGE_KEYS.networks, STORAGE_KEYS.activeNetworkId, STORAGE_KEYS.tokens, STORAGE_KEYS.permissions]);
   const patch: Record<string, unknown> = {};
-  if (!Array.isArray(state.networks) || state.networks.length === 0) patch.networks = [DEFAULT_NETWORK];
+  if (!Array.isArray(state.networks) || state.networks.length === 0) {
+    patch.networks = [{ ...DEFAULT_NETWORK, rpcUrls: [DEFAULT_NETWORK.rpcUrl], activeRpcUrl: DEFAULT_NETWORK.rpcUrl }];
+  } else {
+    // One-time upgrades: the pre-list `rpcUrl` shape, and catalog provenance for entries
+    // added by clicking a suggestion before overrides existed (so reset-to-default works).
+    const migrated = (state.networks as StoredNetwork[]).map(migrateStoredNetwork);
+    const filled = backfillCatalogKeys(migrated);
+    const before = JSON.stringify(state.networks);
+    if (filled.changed || JSON.stringify(filled.networks) !== before) patch.networks = filled.networks;
+  }
   if (typeof state.activeNetworkId !== 'string') patch.activeNetworkId = DEFAULT_NETWORK.id;
   if (!Array.isArray(state.tokens)) patch.tokens = [];
   if (!Array.isArray(state.permissions)) patch.permissions = [];
   if (Object.keys(patch).length) await chrome.storage.local.set(patch);
+}
+
+/** The stored network entries, migrated and with catalog provenance filled in. */
+async function readStoredNetworks(): Promise<StoredNetwork[]> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.networks) as { networks?: StoredNetwork[] };
+  return (stored.networks ?? []).map(migrateStoredNetwork);
+}
+
+async function writeStoredNetworks(networks: StoredNetwork[]): Promise<void> {
+  await chrome.storage.local.set({ [STORAGE_KEYS.networks]: networks });
 }
 
 async function getState() {
@@ -88,13 +121,17 @@ async function getState() {
     STORAGE_KEYS.tokens,
     STORAGE_KEYS.permissions,
   ]) as {
-    networks: NetworkConfig[];
+    networks: StoredNetwork[];
     activeNetworkId: string;
     tokens: TokenConfig[];
     permissions: SitePermission[];
   };
-  const activeNetwork = state.networks.find((network) => network.id === state.activeNetworkId) ?? state.networks[0] ?? DEFAULT_NETWORK;
-  return { ...state, activeNetwork };
+  // Stored entries carry the user's overrides; the catalog supplies whatever they left
+  // alone, and the selected endpoint becomes `rpcUrl`. Everything downstream sees a plain
+  // NetworkConfig and never has to think about provenance.
+  const networks = (state.networks ?? []).map((entry) => resolveNetwork(migrateStoredNetwork(entry)));
+  const activeNetwork = networks.find((network) => network.id === state.activeNetworkId) ?? networks[0] ?? DEFAULT_NETWORK;
+  return { ...state, networks, activeNetwork };
 }
 
 async function ensureOffscreen(): Promise<void> {
@@ -375,17 +412,44 @@ async function addNetwork(input: unknown): Promise<NetworkConfig> {
   // still a distinct network and is added (duplicate chain IDs remain allowed).
   const existing = networks.find((entry) => entry.chainId === chainId && entry.rpcUrl === rpcUrl);
   if (existing) return existing;
-  const network: NetworkConfig = {
-    id: crypto.randomUUID(),
-    name: String(value.chainName ?? value.name ?? 'Custom network'),
-    chainId,
-    rpcUrl,
-    symbol: String((value.nativeCurrency as { symbol?: unknown } | undefined)?.symbol ?? value.symbol ?? 'ETH'),
-    ...(explorer ? { explorer } : {}),
-    ...(value.logo ? { logo: String(value.logo) } : {}),
-  };
-  await chrome.storage.local.set({ [STORAGE_KEYS.networks]: [...networks, network] });
-  return network;
+  const id = crypto.randomUUID();
+  // Adding a bundled network keeps its catalog provenance, so it stays editable *and*
+  // resettable rather than becoming an anonymous copy of the shipped values.
+  const catalog = typeof value.catalogKey === 'string' ? NETWORK_CATALOG.find((entry) => entry.key === value.catalogKey) : undefined;
+  const stored: StoredNetwork = catalog
+    ? storedFromCatalog(id, catalog)
+    : {
+      id,
+      name: String(value.chainName ?? value.name ?? 'Custom network'),
+      chainId,
+      symbol: String((value.nativeCurrency as { symbol?: unknown } | undefined)?.symbol ?? value.symbol ?? 'ETH'),
+      ...(explorer ? { explorer } : {}),
+      ...(value.logo ? { logo: String(value.logo) } : {}),
+      rpcUrls: [rpcUrl],
+      activeRpcUrl: rpcUrl,
+    };
+  await writeStoredNetworks([...(await readStoredNetworks()), stored]);
+  return resolveNetwork(stored);
+}
+
+/**
+ * Mutate one stored network and persist it. Anything that changes the chain ID of the
+ * *active* network has to tell connected dapps, and any change at all to the active network
+ * changes what balances are read from - which the popup then re-reads.
+ */
+async function mutateNetwork(id: string, change: (stored: StoredNetwork) => StoredNetwork): Promise<NetworkConfig> {
+  const networks = await readStoredNetworks();
+  const index = networks.findIndex((entry) => entry.id === id);
+  if (index < 0) throw new Error('Unknown network');
+  const before = resolveNetwork(networks[index]!);
+  const updated = change(networks[index]!);
+  const after = resolveNetwork(updated);
+  const next = [...networks];
+  next[index] = updated;
+  await writeStoredNetworks(next);
+  const { activeNetworkId } = await chrome.storage.local.get(STORAGE_KEYS.activeNetworkId) as { activeNetworkId?: string };
+  if (activeNetworkId === id && before.chainId !== after.chainId) await broadcast('chainChanged', after.chainId);
+  return after;
 }
 
 async function switchNetwork(selector: string): Promise<NetworkConfig> {
@@ -439,8 +503,25 @@ function networkRpc(network: NetworkConfig): RpcFn {
   return <T>(method: string, params: unknown[] = []): Promise<T> => rpcRequest<T>(network, method, params);
 }
 
-function approvalsKey(chainId: Hex, rpcUrl: string, owner: Hex): string {
-  return `${chainId}|${rpcUrl}|${owner.toLowerCase()}`;
+/**
+ * Chain-scoped data is keyed by the wallet's own network id, NOT by chainId: a fork happily
+ * reports chainId 0x1 while being a completely different chain from mainnet, so chainId is
+ * not a safe cache key. The endpoint is not part of the key either - switching endpoints
+ * within a network keeps the results visible but marks them stale (see `isStale`), which is
+ * more useful than silently showing an empty record.
+ */
+function approvalsKey(networkId: string, owner: Hex): string {
+  return `${networkId}|${owner.toLowerCase()}`;
+}
+
+/**
+ * A sweep's results belong to the endpoint that produced them. Editing or switching the
+ * selected RPC can swap the underlying chain with no visible change to networkId or chainId,
+ * so anything discovered against a different endpoint is reported as needing a rescan rather
+ * than presented as current.
+ */
+function isStale(record: { rpcUrl?: string } | null | undefined, activeRpcUrl: string): boolean {
+  return Boolean(record?.rpcUrl) && record!.rpcUrl !== activeRpcUrl;
 }
 
 function optionalNumber(value: unknown): number | undefined {
@@ -479,7 +560,7 @@ async function approvalsContext() {
   const state = await getState();
   const status = await keyringStatus();
   if (!status.address) throw new Error('Create or import an account first');
-  return { state, status, address: status.address, key: approvalsKey(state.activeNetwork.chainId, state.activeNetwork.rpcUrl, status.address) };
+  return { state, status, address: status.address, key: approvalsKey(state.activeNetwork.id, status.address) };
 }
 
 /**
@@ -636,6 +717,8 @@ async function approvalsState() {
     scanning,
     busy,
     record,
+    // Discovered against a different endpoint: the rows are shown, but as needing a rescan.
+    stale: isStale(record, state.activeNetwork.rpcUrl),
   };
 }
 
@@ -780,7 +863,7 @@ async function nftsContext() {
   const state = await getState();
   const status = await keyringStatus();
   if (!status.address) throw new Error('Create or import an account first');
-  const key = `${state.activeNetwork.chainId}|${state.activeNetwork.rpcUrl}|${status.address.toLowerCase()}`;
+  const key = `${state.activeNetwork.id}|${status.address.toLowerCase()}`;
   const watch = (await readNftWatch()).filter((entry) =>
     entry.chainId === state.activeNetwork.chainId && entry.owner.toLowerCase() === status.address!.toLowerCase());
   return { state, status, address: status.address, key, watch };
@@ -892,7 +975,10 @@ async function nftsState() {
   if (record && record.status === 'scanning' && !scanning && Date.now() - record.updatedAt > NFT_STALE_MS) {
     record = await patchNftRecord(key, (current) => ({ ...current, status: 'interrupted' }));
   }
-  return { key, owner: address, chainId: state.activeNetwork.chainId, rpcUrl: state.activeNetwork.rpcUrl, scanning, record };
+  return {
+    key, owner: address, chainId: state.activeNetwork.chainId, rpcUrl: state.activeNetwork.rpcUrl, scanning, record,
+    stale: isStale(record, state.activeNetwork.rpcUrl),
+  };
 }
 
 /** Add a collection (and optionally one token ID) by hand - the reliable path on any chain. */
@@ -1207,6 +1293,7 @@ async function sendSubmit(params: Record<string, unknown>): Promise<SendRecord> 
   const now = Date.now();
   const record: SendRecord = {
     id: crypto.randomUUID(),
+    networkId: network.id,
     chainId: network.chainId,
     rpcUrl: network.rpcUrl,
     from,
@@ -1273,9 +1360,10 @@ async function watchSend(id: string, network: NetworkConfig, hash: Hex): Promise
 async function sendState() {
   const state = await getState();
   const status = await keyringStatus();
+  // Filtered by the wallet's network id, not chainId (a fork shares mainnet's) and not the
+  // endpoint (switching endpoints inside a network must not hide what this wallet sent).
   const records = (await readSendRecords()).filter((record) =>
-    record.chainId === state.activeNetwork.chainId
-    && record.rpcUrl === state.activeNetwork.rpcUrl
+    (record.networkId ? record.networkId === state.activeNetwork.id : record.chainId === state.activeNetwork.chainId)
     && (!status.address || record.from.toLowerCase() === status.address.toLowerCase()));
   for (const record of records) {
     if (record.status !== 'pending' || !record.hash) continue;
@@ -1287,6 +1375,87 @@ async function sendState() {
     busy: activeSend || records.some((record) => record.status === 'signing' || record.status === 'pending'),
     explorer: state.activeNetwork.explorer,
   };
+}
+
+// --- refresh: the cheap chain-scoped re-reads ------------------------------
+/**
+ * What Refresh does, and what an endpoint change invalidates.
+ *
+ * Data splits two ways. WALLET-SCOPED - accounts and keys, and Sites (dapp permissions are
+ * per ORIGIN, not per chain) - is never touched here. CHAIN-SCOPED - native and token
+ * balances, NFT holdings, approvals, transaction status - is derived from whichever endpoint
+ * is active, and that is what this re-reads.
+ *
+ * Only the CHEAP reads run: balances, allowances, ownership of NFTs already known, and
+ * receipts for transactions already known. The expensive `eth_getLogs` discovery sweeps stay
+ * explicitly user-initiated - a refresh that silently started one would walk straight into
+ * the archive-refusal wall on any live L1.
+ */
+async function refreshChainData(): Promise<{
+  tokens: number; nfts: number; approvals: number; txs: number; txsNotFound: number; scansStale: boolean;
+}> {
+  const state = await getState();
+  const status = await keyringStatus();
+  const network = state.activeNetwork;
+  const summary = { tokens: 0, nfts: 0, approvals: 0, txs: 0, txsNotFound: 0, scansStale: false };
+  if (!status.address) return summary;
+  const rpc = networkRpc(network);
+  summary.tokens = state.tokens.filter((token) => token.networkId === network.id).length;
+
+  // NFTs: re-verify ownership of what is already listed. No sweep.
+  const nftKey = `${network.id}|${status.address.toLowerCase()}`;
+  const nftRecord = (await readNftRecords())[nftKey];
+  if (nftRecord?.items.length) {
+    const live = await mapLimit(nftRecord.items, 6, async (item) => ({
+      item, held: await confirmOwnership(rpc, status.address as Hex, item).catch(() => null),
+    }));
+    const kept = live.filter((entry) => entry.held).map((entry) => ({ ...entry.item, balance: entry.held!.balance.toString(10) }));
+    summary.nfts = kept.length;
+    await patchNftRecord(nftKey, (record) => ({ ...record, items: kept }));
+  }
+
+  // Approvals: re-read each known allowance from chain. No sweep.
+  const approvalRecord = (await readApprovalRecords())[approvalsKey(network.id, status.address)];
+  if (approvalRecord?.rows.length) {
+    const rows = await mapLimit(approvalRecord.rows, 6, (row) => refreshRow(rpc, status.address as Hex, row).catch(() => row));
+    summary.approvals = rows.length;
+    await patchApprovalRecord(approvalRecord.key, (record) => ({ ...record, rows }));
+  }
+  summary.scansStale = isStale(nftRecord, network.rpcUrl) || isStale(approvalRecord, network.rpcUrl);
+
+  // Transactions: sends are recorded locally, so after an endpoint switch a recorded
+  // transaction may genuinely not exist on the new chain. Re-check each against the ACTIVE
+  // endpoint and say so, rather than leaving a stale "Confirmed" standing.
+  const records = await readSendRecords();
+  const mine = records.filter((record) =>
+    record.hash
+    && (record.networkId ? record.networkId === network.id : record.chainId === network.chainId)
+    && record.from.toLowerCase() === status.address!.toLowerCase());
+  if (mine.length) {
+    const checked = await mapLimit(mine, 6, async (record) => {
+      const receipt = await rpcRequest<{ status?: Hex; blockNumber?: Hex } | null>(network, 'eth_getTransactionReceipt', [record.hash!]).catch(() => undefined);
+      if (receipt === undefined) return record; // the endpoint failed to answer: change nothing
+      if (receipt === null) {
+        // Unknown here. Still pending is normal; anything that was settled is now unverifiable.
+        if (record.status === 'pending' || record.status === 'signing') return { ...record, checkedRpcUrl: network.rpcUrl };
+        summary.txsNotFound += 1;
+        return { ...record, notFound: true, checkedRpcUrl: network.rpcUrl };
+      }
+      const reverted = receipt.status !== undefined && BigInt(receipt.status) === 0n;
+      return {
+        ...record,
+        status: reverted ? 'failed' as const : 'confirmed' as const,
+        notFound: false,
+        checkedRpcUrl: network.rpcUrl,
+        ...(receipt.blockNumber ? { blockNumber: Number(BigInt(receipt.blockNumber)) } : {}),
+        ...(reverted ? { error: 'The transaction reverted on chain. The fee was still spent.' } : {}),
+      };
+    });
+    summary.txs = checked.length;
+    const byId = new Map(checked.map((record) => [record.id, record]));
+    await writeSendRecords(records.map((record) => byId.get(record.id) ?? record));
+  }
+  return summary;
 }
 
 async function handleProvider(method: string, params: unknown[], origin: string, tabId?: number): Promise<unknown> {
@@ -1395,7 +1564,10 @@ async function getUiState() {
       catch (error) { tokenBalances[token.id] = { error: error instanceof Error ? error.message : String(error) }; }
     }));
   }
-  return { ...state, keyring: status, nativeBalance, tokenBalances, accountBalances };
+  // Which networks differ from what the wallet shipped, so the UI can offer an honest
+  // "reset to default" only where there is something to reset.
+  const customisedNetworks = (await readStoredNetworks()).filter(isCustomised).map((entry) => entry.id);
+  return { ...state, keyring: status, nativeBalance, tokenBalances, accountBalances, customisedNetworks };
 }
 
 async function activeAddress(): Promise<Hex | null> {
@@ -1506,11 +1678,18 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
       return null;
     }
     case 'NETWORK_ADD': return addNetwork(params);
+    // Every network is editable, catalog ones included. RPC entries are immutable: they are
+    // added and removed, never rewritten in place.
+    case 'NETWORK_UPDATE': return mutateNetwork(String(params.id), (stored) => applyNetworkEdit(stored, params));
+    case 'NETWORK_RESET': return mutateNetwork(String(params.id), (stored) => resetNetwork(stored));
+    case 'NETWORK_RPC_ADD': return mutateNetwork(String(params.id), (stored) => addRpcUrl(stored, String(params.rpcUrl ?? '')));
+    case 'NETWORK_RPC_REMOVE': return mutateNetwork(String(params.id), (stored) => removeRpcUrl(stored, String(params.rpcUrl ?? '')));
+    case 'NETWORK_RPC_SELECT': return mutateNetwork(String(params.id), (stored) => selectRpcUrl(stored, String(params.rpcUrl ?? '')));
     case 'NETWORK_SWITCH': return switchNetwork(String(params.id ?? params.chainId));
     case 'NETWORK_REMOVE': {
       const state = await getState();
       if (state.networks.length === 1) throw new Error('Keep at least one network');
-      const networks = state.networks.filter((entry) => entry.id !== params.id);
+      const networks = (await readStoredNetworks()).filter((entry) => entry.id !== params.id);
       const patch: Record<string, unknown> = { [STORAGE_KEYS.networks]: networks };
       if (state.activeNetworkId === params.id) patch[STORAGE_KEYS.activeNetworkId] = networks[0]?.id;
       await chrome.storage.local.set(patch);
@@ -1545,6 +1724,9 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
     case 'NFTS_REMOVE': return removeNft(String(params.id));
     case 'NFTS_REFRESH': return refreshNft(String(params.id));
     case 'NFTS_ART': return nftArt(params);
+
+    // Refresh re-reads the cheap chain-scoped set only; discovery sweeps stay user-initiated.
+    case 'CHAIN_REFRESH': return refreshChainData();
 
     case 'SEND_QUOTE': return sendQuote(params);
     case 'SEND_SUBMIT': return sendSubmit(params);

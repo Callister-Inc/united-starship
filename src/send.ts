@@ -290,6 +290,8 @@ export interface SendQuote {
  */
 export interface SendRecord {
   id: string;
+  /** The wallet network this was sent on. chainId is not identifying: a fork shares one. */
+  networkId?: string;
   chainId: Hex;
   rpcUrl: string;
   from: Hex;
@@ -302,6 +304,14 @@ export interface SendRecord {
   tokenId?: string;
   hash?: Hex;
   status: 'signing' | 'pending' | 'confirmed' | 'failed';
+  /**
+   * The endpoint this record's status was last confirmed against, and whether that endpoint
+   * has since said it does not know the transaction. Sends are recorded locally, so after an
+   * endpoint switch a recorded transaction may genuinely not exist on the new chain - saying
+   * "not found on this endpoint" is honest where leaving it "Confirmed" is not.
+   */
+  checkedRpcUrl?: string;
+  notFound?: boolean;
   error?: string;
   blockNumber?: number;
   gasUsed?: string;

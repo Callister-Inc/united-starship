@@ -186,6 +186,16 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 }
 .tabs button:hover { background: var(--panel-hi); color: var(--text); }
 .tabs button.active { background: var(--hazard); color: var(--hazard-ink); }
+/* Five tabs at popup width: tighten the type so "Approvals" still fits on one line. */
+.tabs.five { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
+.tabs.five button { padding: 8px 2px; font-size: 10.5px; letter-spacing: -.1px; }
+/* A send still in flight, visible from whichever tab you are on. */
+.tabs button .tab-dot {
+  display: inline-block; width: 5px; height: 5px; margin-left: 3px; vertical-align: middle;
+  border-radius: 50%; background: var(--hazard);
+  animation: actpulse 1.3s var(--ease) infinite;
+}
+.tabs button.active .tab-dot { background: var(--hazard-ink); }
 
 /* --- pills / chips ------------------------------------------------------ */
 .pill {
@@ -348,16 +358,24 @@ a:hover { text-decoration: underline; }
 .icon-btn.danger:hover { background: rgba(255, 90, 82, .12); }
 
 /* --- header: account + network switchers -------------------------------- */
-.wallet-bar { display: flex; align-items: center; gap: 8px; margin: 4px 0 10px; }
-.acct-switch { display: flex; align-items: center; gap: 8px; width: auto; flex: 1; min-width: 0; padding: 7px 10px; background: var(--panel-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); text-align: left; }
-.acct-switch:hover { background: var(--panel-hi); }
-.acct-switch-meta { display: grid; min-width: 0; }
-.acct-switch-meta .acct-name { font-size: 12.5px; font-weight: 750; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.acct-switch-meta .address { font-size: 10.5px; }
-.acct-switch .caret { margin-left: auto; }
-.net-switch { display: flex; align-items: center; gap: 6px; width: auto; padding: 7px 10px; background: var(--panel-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); font-size: 11.5px; font-weight: 700; max-width: 46%; }
-.net-switch:hover { background: var(--panel-hi); }
-.net-switch span:not(.caret) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A matched pair: equal columns, identical padding, icon size and two-line
+   layout, so they read as one component rather than two. Both names truncate
+   rather than stretching their button at popup width. */
+.wallet-bar { display: grid; grid-template-columns: 1fr 1fr; align-items: stretch; gap: 8px; margin: 4px 0 10px; }
+.hdr-pick {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; min-width: 0; padding: 7px 10px;
+  background: var(--panel-2); color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--line); text-align: left;
+}
+.hdr-pick:hover { background: var(--panel-hi); }
+.hdr-meta { display: grid; min-width: 0; flex: 1; }
+.hdr-name { font-size: 12.5px; font-weight: 750; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hdr-meta .address { font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The endpoint identifies the chain, so it reads as live information rather than a caption. */
+.hdr-rpc { color: var(--steel); }
+.hdr-pick .caret { flex: none; margin-left: auto; }
+.hdr-pick .netlogo, .hdr-pick .ident { flex: none; }
 
 /* --- balance card ------------------------------------------------------- */
 .balance-card { text-align: left; }
@@ -365,7 +383,13 @@ a:hover { text-decoration: underline; }
 .copy-addr:hover { color: var(--text); background: var(--panel-hi); }
 .copy-addr .copy-ico { font-size: 12px; }
 .balance-actions { display: flex; gap: 8px; margin-top: 10px; }
-.balance-actions button { flex: 1; }
+.balance-actions button:first-child { flex: 1; }
+.balance-actions .icon-btn { flex: none; font-size: 15px; line-height: 1.15; }
+.icon-btn.busy { animation: spin 900ms linear infinite; opacity: .8; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.bal-src { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px; margin: 8px 0 0; font-size: 10.5px; }
+.bal-src .address { font-size: 10.5px; }
+.bal-src .copy-chip { margin-left: 0; padding: 1px 5px; }
 .tab-body { min-height: 40px; }
 
 /* --- send composer + review --------------------------------------------- */
@@ -386,8 +410,13 @@ a:hover { text-decoration: underline; }
 }
 .send-review .row button { flex: 1; }
 
-/* --- recent sends strip ------------------------------------------------- */
+/* --- activity tab ------------------------------------------------------- */
 .act-list { display: grid; gap: 6px; margin: 0 0 4px; }
+/* Long histories scroll inside the tab rather than stretching the popup. */
+.act-list.scroll { max-height: 340px; overflow-y: auto; padding-right: 2px; }
+.act-list.scroll::-webkit-scrollbar { width: 8px; }
+.act-list.scroll::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 999px; }
+.act-list.scroll::-webkit-scrollbar-track { background: transparent; }
 .act-row {
   display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px;
   border-radius: var(--radius); background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--line);
@@ -396,6 +425,8 @@ a:hover { text-decoration: underline; }
 .act-row.pending .act-dot { animation: actpulse 1.3s var(--ease) infinite; }
 .act-row.ok .act-dot { background: var(--ok); }
 .act-row.bad .act-dot { background: var(--danger); }
+.act-row.unknown .act-dot { background: var(--text-3); box-shadow: inset 0 0 0 1.5px var(--line-2); }
+.act-row.unknown { opacity: .82; }
 .act-meta { display: grid; gap: 1px; min-width: 0; }
 .act-title { font-size: 12px; font-weight: 700; }
 .act-meta .address { font-size: 10.5px; }
@@ -434,6 +465,33 @@ a:hover { text-decoration: underline; }
 .copy-chip:hover { background: var(--panel-hi); color: var(--text); }
 .copy-chip:hover .copy-ico { color: var(--text-2); }
 .copy-chip.copied, .copy-chip.copied .address, .copy-chip.copied .copy-ico { color: var(--ok); }
+
+/* --- network editor ----------------------------------------------------- */
+/* Endpoints are add/remove/select only - an RPC entry is immutable, so there is
+   deliberately no field to edit one in place. */
+.net-edit { display: grid; gap: 8px; padding: 10px 11px 11px; border-radius: 10px; background: #0a0e15; box-shadow: inset 0 0 0 1px var(--line); }
+.net-edit-head { margin: 0; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .1em; }
+.net-edit-head .dim { text-transform: none; letter-spacing: 0; font-weight: 600; }
+.rpc-list { display: grid; gap: 5px; }
+.rpc-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.rpc-pick {
+  display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;
+  padding: 7px 9px; border-radius: 9px; text-align: left;
+  background: var(--panel); color: var(--text-2); box-shadow: inset 0 0 0 1px var(--line);
+}
+.rpc-pick:hover { background: var(--panel-hi); color: var(--text); }
+.rpc-pick .address { font-size: 10.5px; overflow-wrap: anywhere; }
+.rpc-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--line-2); }
+.rpc-row.selected .rpc-pick { color: var(--text); box-shadow: inset 0 0 0 1px rgba(255, 196, 0, .45); }
+.rpc-row.selected .rpc-dot { background: var(--hazard); box-shadow: 0 0 7px rgba(255, 196, 0, .6); }
+.net-rpc-form { display: flex; gap: 6px; }
+.net-rpc-form input { padding: 8px 10px; font-size: 11.5px; }
+.net-rpc-form button { flex: none; }
+.net-edit-form { gap: 8px; margin-top: 2px; }
+.net-edit-form label { font-size: 11px; }
+.net-edit-form input { padding: 8px 10px; font-size: 12px; }
+.net-edit-form .row > label { flex: 1; }
+.net-edit-form .row button { flex: 1; }
 
 /* --- network menu ------------------------------------------------------- */
 .net-row { display: grid; gap: 5px; }
