@@ -5,8 +5,14 @@
   "author": "Callister Inc",
   "description": "A powerful, full-control EVM wallet: HD multi-account, any network, any token, your RPC passed through verbatim.",
   "minimum_chrome_version": "109",
-  "permissions": ["storage", "offscreen"],
-  "host_permissions": ["<all_urls>"],
+  "permissions": [
+    "storage",
+    "offscreen",
+    "alarms"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
   "background": {
     "service_worker": "background.js"
   },
@@ -26,14 +32,22 @@
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["inpage.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "inpage.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_start"
     }
   ],

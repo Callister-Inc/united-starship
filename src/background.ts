@@ -1,6 +1,7 @@
 import { formatEther, getAddress, isHex, parseUnits, stringToHex, type Hex } from 'viem';
 import {
   DEFAULT_NETWORK,
+  DEFAULT_SETTINGS,
   ProviderRpcError,
   STORAGE_KEYS,
   assertRpcUrl,
@@ -12,6 +13,7 @@ import {
   type SitePermission,
   type TokenConfig,
   type TransactionPreview,
+  type WalletSettings,
 } from './shared';
 import { probeToken, readTokenBalance } from './token';
 import { classifyProviderMethod } from './provider-router';
@@ -166,6 +168,89 @@ interface KeyringStatus {
   activeAccountId: string | null;
   address: Hex | null;
   hasSeed: boolean; // whether a Secret Recovery Phrase exists (drives the reveal-seed option)
+}
+
+// --- auto-lock -------------------------------------------------------------
+/**
+ * Lock the wallet after a period of inactivity, wiping the decrypted keys.
+ *
+ * WHAT COUNTS AS ACTIVITY: interacting with the extension's own UI, and nothing else. A
+ * dapp request deliberately does NOT reset the timer. The rule has to be one a user can
+ * predict, and "a page you left open can hold your wallet unlocked indefinitely" is neither
+ * safe nor explainable - a background poller on some tab would keep the keys resident
+ * forever without anyone touching the wallet. So the timer measures time since *you* last
+ * used the wallet, and a dapp request arriving after expiry gets the normal locked error.
+ *
+ * The lock is real, not cosmetic: KEYRING_LOCK drops the offscreen document's session, which
+ * is the only place the decrypted seed and private keys exist.
+ */
+const AUTO_LOCK_ALARM = 'uss-auto-lock';
+
+async function readSettings(): Promise<WalletSettings> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.settings) as { settings?: Partial<WalletSettings> };
+  const settings = stored.settings ?? {};
+  return {
+    autoLockMinutes: settings.autoLockMinutes === null ? null
+      : typeof settings.autoLockMinutes === 'number' && settings.autoLockMinutes > 0
+        ? settings.autoLockMinutes
+        : DEFAULT_SETTINGS.autoLockMinutes,
+  };
+}
+
+async function writeSettings(input: Record<string, unknown>): Promise<WalletSettings> {
+  const raw = input.autoLockMinutes;
+  const autoLockMinutes = raw === null || raw === 'never' ? null : Math.max(1, Math.trunc(Number(raw)));
+  if (autoLockMinutes !== null && !Number.isFinite(autoLockMinutes)) throw new Error('Pick a valid auto-lock timeout');
+  const settings: WalletSettings = { autoLockMinutes };
+  await chrome.storage.local.set({ [STORAGE_KEYS.settings]: settings });
+  await touchActivity(); // changing the setting is itself activity; do not lock on the way out
+  return settings;
+}
+
+/** Record that the user just interacted with the wallet's own UI. */
+async function touchActivity(): Promise<void> {
+  await chrome.storage.local.set({ [STORAGE_KEYS.lastActivity]: Date.now() });
+}
+
+export interface LockState {
+  autoLockMinutes: number | null;
+  lastActivityAt: number | null;
+  /** Milliseconds until the wallet locks itself, or null when it will not. */
+  msRemaining: number | null;
+}
+
+async function lockState(): Promise<LockState> {
+  const settings = await readSettings();
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.lastActivity) as { lastActivityAt?: number };
+  const lastActivityAt = typeof stored.lastActivityAt === 'number' ? stored.lastActivityAt : null;
+  const msRemaining = settings.autoLockMinutes === null || lastActivityAt === null
+    ? null
+    : Math.max(0, lastActivityAt + settings.autoLockMinutes * 60_000 - Date.now());
+  return { autoLockMinutes: settings.autoLockMinutes, lastActivityAt, msRemaining };
+}
+
+/**
+ * Lock if the idle window has elapsed. Called from an alarm (so it happens even with nobody
+ * looking) AND lazily before every request (so an evicted service worker cannot leave the
+ * wallet unlocked past its deadline just because the alarm did not run).
+ */
+async function enforceAutoLock(): Promise<boolean> {
+  const state = await lockState();
+  if (state.autoLockMinutes === null || state.lastActivityAt === null) return false;
+  if (Date.now() - state.lastActivityAt < state.autoLockMinutes * 60_000) return false;
+  const { unlocked } = await keyring<{ unlocked: boolean }>('KEYRING_STATUS').catch(() => ({ unlocked: false }));
+  if (!unlocked) return false;
+  await keyring('KEYRING_LOCK').catch(() => undefined);
+  await broadcast('accountsChanged', []);
+  return true;
+}
+
+chrome.alarms?.onAlarm.addListener((alarm) => {
+  if (alarm.name === AUTO_LOCK_ALARM) void enforceAutoLock();
+});
+
+function scheduleAutoLockAlarm(): void {
+  void chrome.alarms?.create(AUTO_LOCK_ALARM, { periodInMinutes: 1 });
 }
 
 async function keyringStatus(): Promise<KeyringStatus> {
@@ -1459,6 +1544,9 @@ async function refreshChainData(): Promise<{
 }
 
 async function handleProvider(method: string, params: unknown[], origin: string, tabId?: number): Promise<unknown> {
+  // A dapp request is checked against the idle deadline but deliberately does NOT reset it:
+  // a page left open must not be able to hold the keys resident indefinitely.
+  await enforceAutoLock();
   const state = await getState();
   const status = await keyringStatus();
   switch (classifyProviderMethod(method)) {
@@ -1520,6 +1608,10 @@ async function handleProvider(method: string, params: unknown[], origin: string,
     }
     case 'personalSign': {
       requirePermission(origin, state.permissions, status.address);
+      // Refuse before opening an approval window: a locked wallet cannot sign, and putting a
+      // prompt in front of the user that would fail after they approved it is worse than a
+      // clear error. Same reason sendTransaction checks this.
+      if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Wallet is locked. Unlock United Starship and try again.');
       const first = params[0];
       const requestedAddress = params[1];
       if (requestedAddress && (!status.address || String(requestedAddress).toLowerCase() !== status.address.toLowerCase())) {
@@ -1531,6 +1623,7 @@ async function handleProvider(method: string, params: unknown[], origin: string,
     }
     case 'signTypedDataV4': {
       requirePermission(origin, state.permissions, status.address);
+      if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Wallet is locked. Unlock United Starship and try again.');
       if (params[0] && (!status.address || String(params[0]).toLowerCase() !== status.address.toLowerCase())) {
         throw new ProviderRpcError(4100, 'Signing address does not match the unlocked account');
       }
@@ -1575,7 +1668,14 @@ async function activeAddress(): Promise<Hex | null> {
 }
 
 async function handleUi(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+  // Check the deadline before serving anything: an evicted worker must not leave the wallet
+  // unlocked past its idle window just because the alarm did not fire.
+  await enforceAutoLock();
   switch (method) {
+    case 'ACTIVITY_PING': await touchActivity(); return lockState();
+    case 'LOCK_STATE': return lockState();
+    case 'SETTINGS_GET': return readSettings();
+    case 'SETTINGS_SET': return writeSettings(params);
     case 'GET_STATE': return getUiState();
 
     // Stateless mnemonic generation; the popup holds the phrase through backup + confirm.
@@ -1661,13 +1761,14 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
       const { keyringVault } = await chrome.storage.local.get(STORAGE_KEYS.vault) as { keyringVault?: EncryptedVault };
       if (!keyringVault) throw new Error('No wallet exists yet');
       const result = await keyring<KeyringResult>('VAULT_UNLOCK', { vault: keyringVault, passphrase: params.passphrase });
+      await touchActivity(); // unlocking starts the idle clock
       // Persist the (possibly v1->v2 migrated) vault and reconcile accounts.
       await applyKeyringResult(result);
       const address = await activeAddress();
       await broadcast('accountsChanged', address ? [address] : []);
       return { address };
     }
-    case 'KEYRING_LOCK': await keyring('KEYRING_LOCK'); await broadcast('accountsChanged', []); return null;
+    case 'KEYRING_LOCK': await touchActivity(); await keyring('KEYRING_LOCK'); await broadcast('accountsChanged', []); return null;
     case 'WALLET_RESET': {
       // Erase the wallet from this device. Networks/tokens are kept; the encrypted vault,
       // accounts, active-account pointer, and site permissions are cleared. There is no
@@ -1747,11 +1848,13 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
 
 chrome.runtime.onInstalled.addListener((details) => {
   void ensureState();
+  scheduleAutoLockAlarm();
   if (details.reason === 'install') {
     void chrome.tabs.create({ url: chrome.runtime.getURL('onboarding.html') }).catch(() => undefined);
   }
 });
 void ensureState();
+scheduleAutoLockAlarm();
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.target !== 'BACKGROUND') return false;
