@@ -186,6 +186,16 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 }
 .tabs button:hover { background: var(--panel-hi); color: var(--text); }
 .tabs button.active { background: var(--hazard); color: var(--hazard-ink); }
+/* Five tabs at popup width: tighten the type so "Approvals" still fits on one line. */
+.tabs.five { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
+.tabs.five button { padding: 8px 2px; font-size: 10.5px; letter-spacing: -.1px; }
+/* A send still in flight, visible from whichever tab you are on. */
+.tabs button .tab-dot {
+  display: inline-block; width: 5px; height: 5px; margin-left: 3px; vertical-align: middle;
+  border-radius: 50%; background: var(--hazard);
+  animation: actpulse 1.3s var(--ease) infinite;
+}
+.tabs button.active .tab-dot { background: var(--hazard-ink); }
 
 /* --- pills / chips ------------------------------------------------------ */
 .pill {
@@ -397,8 +407,13 @@ a:hover { text-decoration: underline; }
 }
 .send-review .row button { flex: 1; }
 
-/* --- recent sends strip ------------------------------------------------- */
+/* --- activity tab ------------------------------------------------------- */
 .act-list { display: grid; gap: 6px; margin: 0 0 4px; }
+/* Long histories scroll inside the tab rather than stretching the popup. */
+.act-list.scroll { max-height: 340px; overflow-y: auto; padding-right: 2px; }
+.act-list.scroll::-webkit-scrollbar { width: 8px; }
+.act-list.scroll::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 999px; }
+.act-list.scroll::-webkit-scrollbar-track { background: transparent; }
 .act-row {
   display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px;
   border-radius: var(--radius); background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--line);

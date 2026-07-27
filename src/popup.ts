@@ -63,7 +63,7 @@ type SendForm = {
 
 // view routing
 let view: 'main' | 'create' | 'import' | 'reveal-seed' | 'reveal-key' | 'send' = 'main';
-let tab: 'tokens' | 'nfts' | 'sites' | 'approvals' = 'tokens';
+let tab: 'tokens' | 'nfts' | 'activity' | 'sites' | 'approvals' = 'tokens';
 let menu: 'none' | 'account' | 'network' = 'none';
 let feedback = '';
 let feedbackError = false;
@@ -575,28 +575,49 @@ function sendView(current: UiState): string {
     <p class="muted dim">The recipient is checked for shape and EIP-55 checksum only. There is no address book, no name resolution and no scam list: verify the address and the network yourself.</p>`;
 }
 
-/** The pending/confirmed strip under the balance card. */
-function sendActivityHtml(current: UiState): string {
-  const records = sends?.records ?? [];
-  if (!records.length) return '';
-  return `<div class="act-list">${records.slice(0, 3).map((record) => {
-    const url = record.hash ? explorerTxUrl(sends?.explorer, record.hash) : undefined;
-    const state = record.status === 'confirmed' ? 'ok' : record.status === 'failed' ? 'bad' : 'pending';
-    const label = record.status === 'confirmed' ? 'Confirmed' : record.status === 'failed' ? 'Failed' : record.status === 'signing' ? 'Signing…' : 'Pending';
-    return `
-      <div class="act-row ${state}">
-        <span class="act-dot"></span>
-        <span class="act-meta">
-          <span class="act-title">${escapeHtml(`${label} · ${sendRecordLabel(record)}`)}</span>
-          <span class="address">to ${escapeHtml(shortAddress(record.to))}${record.blockNumber ? ` · block ${record.blockNumber.toLocaleString()}` : ''}</span>
-          ${record.error ? `<span class="act-err">${escapeHtml(record.error)}</span>` : ''}
-        </span>
-        ${record.hash ? `<span class="act-hash">${copyChip(record.hash, { title: 'Copy transaction hash' })}${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener" class="act-link" title="Open in the block explorer">↗</a>` : ''}</span>` : ''}
-      </div>`;
-  }).join('')}${current.keyring.unlocked ? '' : ''}</div>`;
+/** How many sends are still in flight, for the at-a-glance indicator. */
+function pendingSendCount(): number {
+  return (sends?.records ?? []).filter((record) => record.status === 'pending' || record.status === 'signing').length;
 }
 
-// --- unlocked wallet -----------------------------------------------------
+function activityRowHtml(record: SendRecord): string {
+  const url = record.hash ? explorerTxUrl(sends?.explorer, record.hash) : undefined;
+  const state = record.status === 'confirmed' ? 'ok' : record.status === 'failed' ? 'bad' : 'pending';
+  const label = record.status === 'confirmed' ? 'Confirmed' : record.status === 'failed' ? 'Failed' : record.status === 'signing' ? 'Signing…' : 'Pending';
+  return `
+    <div class="act-row ${state}">
+      <span class="act-dot"></span>
+      <span class="act-meta">
+        <span class="act-title">${escapeHtml(`${label} · ${sendRecordLabel(record)}`)}</span>
+        <span class="address">to ${escapeHtml(shortAddress(record.to))}${record.blockNumber ? ` · block ${record.blockNumber.toLocaleString()}` : ''}</span>
+        ${record.error ? `<span class="act-err">${escapeHtml(record.error)}</span>` : ''}
+      </span>
+      ${record.hash ? `<span class="act-hash">${copyChip(record.hash, { title: 'Copy transaction hash' })}${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener" class="act-link" title="Open in the block explorer">↗</a>` : ''}</span>` : ''}
+    </div>`;
+}
+
+/**
+ * Transactions this wallet sent from the active account on the active network, newest first.
+ * This is the wallet's own record, not chain history: it is what was signed here, which is
+ * why it needs no indexer. A send still in flight is also flagged on the tab itself, so
+ * navigating away never loses track of it.
+ */
+function activityTab(current: UiState): string {
+  const records = sends?.records ?? [];
+  const pending = pendingSendCount();
+  if (!records.length) {
+    return `
+      <h2>Activity</h2>
+      <p class="muted">Nothing sent from this account on ${escapeHtml(current.activeNetwork.name)} yet. Transfers you make from this wallet appear here, newest first, with their hash.</p>
+      <p class="muted dim">This is the wallet's own record of what it signed and broadcast - not the account's full chain history, which would need an indexer this wallet deliberately does not use.</p>`;
+  }
+  return `
+    <h2>Activity${pending ? ` <span class="tag known">${num(pending)} in flight</span>` : ''}</h2>
+    <div class="act-list scroll">${records.map(activityRowHtml).join('')}</div>
+    <p class="muted dim">Sent from this wallet on ${escapeHtml(current.activeNetwork.name)}, newest first. This is what was signed and broadcast here, not the account's full chain history.</p>`;
+}
+
+// --- unlocked wallet ---// --- unlocked wallet -----------------------------------------------------
 
 function tokensTab(current: UiState): string {
   const watched = current.tokens.filter((token) => token.networkId === current.activeNetworkId);
@@ -1016,16 +1037,21 @@ function walletView(current: UiState): string {
       </div>
       <p class="muted dim bal-src">${refreshing ? 'Reading from' : 'Balances from'} <span class="address">${escapeHtml(current.activeNetwork.rpcUrl)}</span></p>
     </div>
-    ${sendActivityHtml(current)}
-    <nav class="tabs">
-      ${([['tokens', 'Tokens'], ['nfts', 'NFTs'], ['sites', 'Sites'], ['approvals', 'Approvals']] as const)
-        .map(([name, label]) => `<button data-tab="${name}" class="${tab === name ? 'active' : ''}">${label}</button>`).join('')}
+    <nav class="tabs five">
+      ${([['tokens', 'Tokens'], ['nfts', 'NFTs'], ['activity', 'Activity'], ['sites', 'Sites'], ['approvals', 'Approvals']] as const)
+        .map(([name, label]) => {
+          // A send in flight is flagged on the tab itself, so it stays discoverable from
+          // any other tab once the under-balance strip is gone.
+          const badge = name === 'activity' && pendingSendCount() ? '<span class="tab-dot" aria-hidden="true"></span>' : '';
+          return `<button data-tab="${name}" class="${tab === name ? 'active' : ''}"${name === 'activity' && pendingSendCount() ? ` title="${num(pendingSendCount())} transaction${pendingSendCount() === 1 ? '' : 's'} in flight"` : ''}>${label}${badge}</button>`;
+        }).join('')}
     </nav>
     <div class="tab-body">${
       tab === 'tokens' ? tokensTab(current)
         : tab === 'nfts' ? nftsTab(current)
-          : tab === 'sites' ? sitesTab(current)
-            : approvalsTab(current)}</div>`;
+          : tab === 'activity' ? activityTab(current)
+            : tab === 'sites' ? sitesTab(current)
+              : approvalsTab(current)}</div>`;
 }
 
 // --- render + bind -------------------------------------------------------
@@ -1419,6 +1445,7 @@ function bindSend() {
       const record = await call<SendRecord>('SEND_SUBMIT', sendParams(form));
       send = null;
       view = 'main';
+      tab = 'activity'; // land on the record of what was just broadcast
       sends = null; // force the next poll to treat this as the first sighting
       if (record.status === 'failed') {
         setFeedback(record.error ?? 'The transaction could not be broadcast.', true);
