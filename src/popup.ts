@@ -526,6 +526,11 @@ function receiveView(current: UiState): string {
   const kind = receiveKind ?? defaultPayloadKind(claim);
   const payload = receivePayload(kind, context.address, context.network.chainId);
   const decimalChainId = BigInt(context.network.chainId).toString(10);
+  // ONE rendering of the chain id everywhere on this screen. EIP-681 encodes it in decimal
+  // while the wallet carries it as hex, so the two bases would otherwise sit next to each
+  // other unlabelled - and on the screen where a chain mismatch loses money, a reader must
+  // never have to work out that 31337 and 0x7a69 are the same number.
+  const chainLabel = `${decimalChainId} (${context.network.chainId})`;
 
   return `
     <div class="menu-head"><button class="icon-btn" id="receive-close" aria-label="Back">‹</button><strong>Receive</strong></div>
@@ -533,30 +538,30 @@ function receiveView(current: UiState): string {
     <div class="card recv-card">
       <div class="recv-qr">${qrSvg(qrMatrix(payload))}</div>
       <p class="recv-kind">${kind === 'eip681'
-        ? `This code carries <b>address + chain ${escapeHtml(decimalChainId)}</b> (EIP-681)`
+        ? `This code carries <b>address + chain ${escapeHtml(chainLabel)}</b> (EIP-681)`
         : 'This code carries the <b>address only</b> - no chain'}</p>
       <div class="recv-toggle">
         <button class="small ${kind === 'eip681' ? '' : 'secondary'}" data-qr-kind="eip681" aria-pressed="${kind === 'eip681'}">Address + chain</button>
         <button class="small ${kind === 'address' ? '' : 'secondary'}" data-qr-kind="address" aria-pressed="${kind === 'address'}">Address only</button>
       </div>
       <p class="muted dim recv-hint">${kind === 'eip681'
-        ? 'Most mobile wallets read the chain from this. Switch to address-only for a scanner that understands nothing but an address.'
+        ? `Most mobile wallets read the chain from this. The URI writes it in decimal (${escapeHtml(decimalChainId)}); this wallet shows hex alongside, and they are the same chain. Switch to address-only for a scanner that understands nothing but an address.`
         : 'Any scanner can read this, but it says nothing about which chain to send on.'}</p>
     </div>
 
     <h2>Sending to this address on</h2>
     <div class="req-net">
-      <div class="row"><strong>${escapeHtml(context.network.name)}</strong><span class="spacer"></span><span class="pill mono">chain ${escapeHtml(context.network.chainId)}</span></div>
+      <div class="row"><strong>${escapeHtml(context.network.name)}</strong><span class="spacer"></span><span class="pill mono">chain ${escapeHtml(chainLabel)}</span></div>
       <div class="mono req-rpc">${escapeHtml(context.network.rpcUrl)}</div>
     </div>
 
     ${claim.diverges ? `
       <div class="send-warn recv-warn">
-        <b>This endpoint is not ${escapeHtml(claim.canonicalName ?? 'that public chain')}, but it reports chain ${escapeHtml(decimalChainId)}.</b>
+        <b>This endpoint is not ${escapeHtml(claim.canonicalName ?? 'that public chain')}, but it reports chain ${escapeHtml(chainLabel)}.</b>
         ${context.forkBlock !== undefined
           ? `The node says it is a fork, from block ${num(context.forkBlock)}.`
           : 'It is a local endpoint, which a public chain\'s RPC is not.'}
-        A wallet scanning an EIP-681 code would read chain ${escapeHtml(decimalChainId)} as ${escapeHtml(claim.canonicalName ?? 'the public chain')} and could send <b>real funds there</b> instead of here.
+        A wallet scanning an EIP-681 code would read chain ${escapeHtml(chainLabel)} as ${escapeHtml(claim.canonicalName ?? 'the public chain')} and could send <b>real funds there</b> instead of here.
         The address-only code is selected for that reason - tell the sender which chain to use.
       </div>` : ''}
 

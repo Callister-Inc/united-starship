@@ -366,7 +366,7 @@ This creates `artifacts/united-starship-0.1.0.zip` containing only the bundled M
 The full Chrome Web Store submission kit is prepared in [`store/`](store/) and [`docs/`](docs/); the maintainer's remaining step is a guided dashboard flow (see the submission runbook noted below):
 
 - **Listing copy** - [`store/LISTING.md`](store/LISTING.md): name, <=132-char summary, Developer Tools category, full description (with the "why United Starship vs MetaMask" narrative above), single-purpose statement, and paste-ready justifications for every permission and host permission.
-- **Privacy policy** - [`store/PRIVACY.md`](store/PRIVACY.md) plus the hostable [`docs/privacy.html`](docs/privacy.html) (served via GitHub Pages at `https://callister-inc.github.io/mjolnir/privacy.html`).
+- **Privacy policy** - [`store/PRIVACY.md`](store/PRIVACY.md) plus the hostable [`docs/privacy.html`](docs/privacy.html) (served via GitHub Pages at `https://callister-inc.github.io/united-starship/privacy.html`).
 - **Data-safety answers** - [`store/DATA-SAFETY.md`](store/DATA-SAFETY.md) for the dashboard's data-use form.
 - **Brand + icons** - [`store/BRAND.md`](store/BRAND.md) (rationale), the manifest icon set `public/icons/icon-{16,32,48,128}.png`, the 128 store icon and promo/marquee tiles in [`store/assets/`](store/assets/). All are generated from `public/icon.svg` via `npm run brand`.
 - **Store screenshots** - [`store/screenshots/`](store/screenshots/): 1280x800 shots of the create-wallet backup step, the multi-account switcher, the network switcher with logos, the token list with logos, the live RPC balance, the onboarding hero, and the approvals inspector (list and revoke).
