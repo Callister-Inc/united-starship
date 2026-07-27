@@ -1829,6 +1829,20 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
     // Refresh re-reads the cheap chain-scoped set only; discovery sweeps stay user-initiated.
     case 'CHAIN_REFRESH': return refreshChainData();
 
+    // Receive: one cheap probe for a fork point, so the QR screen can be honest about
+    // whether the chain id it is about to encode really means what a scanner will think.
+    case 'RECEIVE_CONTEXT': {
+      const state = await getState();
+      const status = await keyringStatus();
+      if (!status.address) throw new Error('Create or import an account first');
+      const forkBlock = await detectForkBlock(state.activeNetwork);
+      return {
+        address: status.address,
+        network: state.activeNetwork,
+        ...(forkBlock === undefined ? {} : { forkBlock }),
+      };
+    }
+
     case 'SEND_QUOTE': return sendQuote(params);
     case 'SEND_SUBMIT': return sendSubmit(params);
     case 'SEND_STATE': return sendState();
