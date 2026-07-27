@@ -2,9 +2,9 @@
 
 # United Starship - Privacy Policy
 
-Last updated: (set at publish)
+Last updated: 2026-07-27
 
-The authoritative hosted copy of this policy is served at https://callister-inc.github.io/mjolnir/privacy.html
+The authoritative hosted copy of this policy is served at https://callister-inc.github.io/united-starship/privacy.html
 
 United Starship is an open-source Manifest V3 Chrome extension published by Callister Inc: a full-control EVM wallet that connects to the networks and JSON-RPC endpoints you configure.
 Its guiding principle for privacy is simple: everything it stores stays on your own device, and the only thing it sends over the network is a JSON-RPC request to the endpoint you configure yourself. Because that endpoint is your choice, it is worth verifying the RPC URL and chain ID before you connect or sign - the wallet applies no network or phishing checks of its own, and it does not pretend otherwise.
@@ -60,7 +60,7 @@ The `alarms` permission is used for exactly one thing: the inactivity timer that
 
 United Starship is open source under the MIT license.
 You can read the full source, verify these claims, and see exactly what the extension does at:
-https://github.com/Callister-Inc/mjolnir
+https://github.com/Callister-Inc/united-starship
 
 ## Publisher and data controller
 
@@ -71,7 +71,7 @@ All of your data stays in chrome.storage.local on your own device, under your ow
 ## Contact
 
 Questions or concerns about United Starship can be raised with Callister Inc on the project's GitHub issue tracker:
-https://github.com/Callister-Inc/mjolnir/issues
+https://github.com/Callister-Inc/united-starship/issues
 
 ## Changes to this policy
 
