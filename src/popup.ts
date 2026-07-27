@@ -1,6 +1,7 @@
 import type { AccountMeta, NetworkConfig, SitePermission, TokenConfig } from './shared';
 import { shortAddress } from './shared';
 import { NETWORK_CATALOG, TOKEN_CATALOG, catalogTokensForChain, type CatalogNetwork } from './catalog';
+import { AUTO_LOCK_CHOICES, type WalletSettings } from './shared';
 import { formatAllowance, formatExpiry, kindLabel, revokeCall, type ApprovalRow, type ApprovalScanRecord, type ApprovalTxState } from './approvals';
 import { explorerTxUrl, formatFee, formatGasPrice, sendRecordLabel, type SendAssetKind, type SendQuote, type SendRecord } from './send';
 import { describeScanFailure, isShortHistoryChain, type NftItem, type NftScanRecord } from './nfts';
@@ -81,6 +82,9 @@ let approvalConfirm: { ids: string[]; kind: 'revoke' } | null = null;
 let approvalEdit: string | null = null; // row id whose inline "set an exact allowance" form is open
 let approvalPoll: ReturnType<typeof setTimeout> | null = null;
 
+// security settings, loaded alongside the wallet state
+let settings: WalletSettings | null = null;
+
 // network editor: which row is expanded, and which networks differ from their shipped defaults
 let networkEdit: string | null = null;
 let networksCustomised = new Set<string>();
@@ -135,6 +139,7 @@ async function refresh(message = '') {
   if (message) setFeedback(message);
   try {
     state = await call<UiState>('GET_STATE');
+    settings = await call<WalletSettings>('SETTINGS_GET').catch(() => settings);
     networksCustomised = new Set(state.customisedNetworks ?? []);
     render();
     // The approvals record is keyed by (chain, RPC, account), so any state change that can
@@ -390,7 +395,21 @@ function accountMenuView(current: UiState): string {
       ${current.keyring.hasSeed ? '<button id="add-account">Add account</button>' : ''}
       <button id="import-account" class="secondary">Import account by private key</button>
       ${current.keyring.hasSeed ? '<button id="reveal-seed-btn" class="secondary">Reveal Secret Recovery Phrase</button>' : ''}
-    </div>`;
+    </div>
+    <h2>Security</h2>
+    <div class="card">
+      <label>Lock after inactivity
+        <select id="auto-lock">
+          ${AUTO_LOCK_CHOICES.map((choice) => {
+            const value = choice.value === null ? 'never' : String(choice.value);
+            const selected = (settings?.autoLockMinutes ?? null) === choice.value;
+            return `<option value="${value}" ${selected ? 'selected' : ''}>${escapeHtml(choice.label)}</option>`;
+          }).join('')}
+        </select>
+      </label>
+      <p class="muted dim" style="margin:8px 0 0">Only using the wallet counts as activity - a dapp request does not hold it unlocked. Locking wipes the decrypted keys from memory; your passphrase is needed to unlock again.${settings?.autoLockMinutes === 13 ? ' The 13-minute default clears Ethereum finality (~12.8 minutes), so it will not lock while you are watching a transaction finalise.' : ''}</p>
+    </div>
+    <button id="lock-now" class="secondary" style="margin-top:10px">Lock now</button>`;
 }
 
 // --- network switcher ----------------------------------------------------
@@ -1255,6 +1274,15 @@ function bindAccountMenu() {
   if (menu !== 'account') return;
   onClick('#menu-close', () => { menu = 'none'; feedback = ''; render(); });
   onClick('#lock', () => void call('KEYRING_LOCK').then(() => { menu = 'none'; return refresh('Locked.'); }));
+  onClick('#lock-now', () => void call('KEYRING_LOCK').then(() => { menu = 'none'; return refresh('Locked. The decrypted keys have been wiped from memory.'); }));
+  const autoLock = document.querySelector<HTMLSelectElement>('#auto-lock');
+  autoLock?.addEventListener('change', () => void (async () => {
+    settings = await call<WalletSettings>('SETTINGS_SET', { autoLockMinutes: autoLock.value === 'never' ? null : Number(autoLock.value) });
+    setFeedback(settings.autoLockMinutes === null
+      ? 'Auto-lock off. The wallet stays unlocked until you lock it or the browser closes.'
+      : `The wallet will lock after ${settings.autoLockMinutes} minute${settings.autoLockMinutes === 1 ? '' : 's'} of inactivity.`);
+    render();
+  })());
   onData('[data-switch-account]', (id) => call('ACCOUNT_SWITCH', { id }).then(() => { menu = 'none'; }));
   onData('[data-remove-account]', (id) => {
     if (!confirm('Remove this account from the wallet?')) return false;
@@ -1750,5 +1778,21 @@ function mountMascot() {
   document.body.appendChild(script);
 }
 
+/**
+ * Real interaction with the wallet's own UI resets the idle clock - not renders, not the
+ * background polls. An open popup nobody is touching therefore still locks on schedule.
+ */
+let lastPing = 0;
+function pingActivity() {
+  const now = Date.now();
+  if (now - lastPing < 5_000) return;
+  lastPing = now;
+  void call('ACTIVITY_PING').catch(() => undefined);
+}
+for (const event of ['pointerdown', 'keydown'] as const) {
+  window.addEventListener(event, pingActivity, { capture: true, passive: true });
+}
+
 mountMascot();
+pingActivity(); // opening the popup is itself use of the wallet
 void refresh();

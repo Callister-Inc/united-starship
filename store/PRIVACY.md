@@ -45,6 +45,8 @@ When you view balances, add tokens, switch networks, or send transactions and me
 Because you choose the endpoint, it may be a plaintext http address (for example a localhost node) or an https address (for example a remote fork).
 The extension itself sends nothing to any developer-controlled server.
 
+The `alarms` permission is used for exactly one thing: the inactivity timer that locks the wallet and wipes the decrypted keys from memory. It performs no network activity.
+
 ## What the extension does NOT do
 
 - No analytics, telemetry, or usage tracking.

@@ -108,7 +108,37 @@ export const STORAGE_KEYS = {
   sends: 'sendTxs',
   nfts: 'nftScans',
   nftWatch: 'nftWatch',
+  settings: 'settings',
+  lastActivity: 'lastActivityAt',
 } as const;
+
+/**
+ * Auto-lock after this many minutes of inactivity.
+ *
+ * THIRTEEN MINUTES IS DELIBERATE - do not "helpfully" lower it to MetaMask's 5.
+ * Ethereum finality is ~12.8 minutes (two epochs, 64 slots). A shorter timeout locks the
+ * wallet while the user is still watching a transaction they just sent reach finality, which
+ * is precisely when they are most likely to be looking at it. 13 minutes clears that window
+ * with a little slack.
+ */
+export const DEFAULT_AUTO_LOCK_MINUTES = 13;
+
+export interface WalletSettings {
+  /** Minutes of inactivity before locking; `null` means never auto-lock. */
+  autoLockMinutes: number | null;
+}
+
+export const DEFAULT_SETTINGS: WalletSettings = { autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES };
+
+/** Offered in the UI. `null` is the explicit "never" the power user can choose. */
+export const AUTO_LOCK_CHOICES: { value: number | null; label: string }[] = [
+  { value: 1, label: '1 minute' },
+  { value: 5, label: '5 minutes' },
+  { value: 13, label: '13 minutes (default - clears Ethereum finality)' },
+  { value: 30, label: '30 minutes' },
+  { value: 60, label: '1 hour' },
+  { value: null, label: 'Never' },
+];
 
 export function normalizeChainId(value: unknown): Hex {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'bigint') {
