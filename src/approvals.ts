@@ -420,7 +420,8 @@ export async function sweepApprovalLogs(options: ScanOptions): Promise<{ candida
 
 // --- live-state confirmation ---------------------------------------------
 
-async function mapLimit<T, R>(items: T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+/** Bounded-concurrency map. Shared with the NFT scanner, which sweeps the same way. */
+export async function mapLimit<T, R>(items: T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
   let next = 0;
   const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {

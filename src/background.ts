@@ -11,9 +11,11 @@ import {
   type PendingApproval,
   type SitePermission,
   type TokenConfig,
+  type TransactionPreview,
 } from './shared';
 import { probeToken, readTokenBalance } from './token';
 import { classifyProviderMethod } from './provider-router';
+import { decodeCalldata } from './decode';
 import { catalogTokensForChain } from './catalog';
 import {
   DEFAULT_CHUNK_SIZE,
@@ -29,6 +31,37 @@ import {
   type RpcFn,
   type TokenHint,
 } from './approvals';
+import {
+  NATIVE_DECIMALS,
+  buildSendCall,
+  feeCeiling,
+  formatAmount,
+  maxSendableNative,
+  normalizeAddress,
+  normalizeRecipient,
+  parseAmount,
+  parseTokenCount,
+  parseTokenId,
+  type SendAssetKind,
+  type SendCall,
+  type SendDraft,
+  type SendQuote,
+  type SendRecord,
+} from './send';
+import {
+  DEFAULT_NFT_CHUNK_SIZE,
+  METADATA_BUDGET,
+  confirmOwnership,
+  nftItemId,
+  readErc1155Balance,
+  readTokenArt,
+  resolveManualNft,
+  scanNfts,
+  sortNftItems,
+  type NftItem,
+  type NftScanRecord,
+  type NftStandard,
+} from './nfts';
 import type { AccountMeta } from './shared';
 import type { AccountDescriptor, EncryptedVault } from './keyring';
 
@@ -167,6 +200,68 @@ async function savePermission(origin: string, account: Hex, tabId?: number): Pro
   const next = permissions.filter((permission) => permission.origin !== origin);
   next.push({ origin, account, tabId, grantedAt: Date.now() });
   await chrome.storage.local.set({ [STORAGE_KEYS.permissions]: next });
+}
+
+/**
+ * Everything the transaction review screen needs, resolved once when the request is queued:
+ * the literal to/value/data, a fee estimate, whether `to` is even a contract, and token
+ * metadata for `to` when it can be identified without guessing.
+ *
+ * Metadata comes from the bundled catalog and the user's own watched tokens first. A probe
+ * is only attempted when the calldata decodes to a *known* token signature, so an arbitrary
+ * contract call never triggers speculative eth_calls. Every read is against the same RPC the
+ * transaction is going to; nothing else is contacted.
+ */
+async function buildTransactionPreview(network: NetworkConfig, from: Hex, input: unknown): Promise<TransactionPreview | undefined> {
+  const tx = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  // A malformed request must still reach the approval screen, where the user can see the raw
+  // payload and reject it. Failing to build a preview is never a reason to refuse to ask.
+  let to: Hex | undefined;
+  let value: Hex;
+  let data: Hex;
+  try {
+    to = tx.to === undefined || tx.to === null || tx.to === '' ? undefined : getAddress(String(tx.to)) as Hex;
+    data = ((tx.data ?? tx.input ?? '0x') as Hex);
+    value = tx.value === undefined || tx.value === null ? '0x0' : `0x${BigInt(tx.value as string).toString(16)}`;
+  } catch {
+    return undefined;
+  }
+  const preview: TransactionPreview = { from, value, data, nativeSymbol: network.symbol, ...(to ? { to } : {}) };
+
+  const prepared = await prepareTransaction(network, input, from).catch((error: unknown) => {
+    preview.feeError = error instanceof Error ? error.message : String(error);
+    return null;
+  });
+  if (prepared) {
+    const fees = feeFieldsOf(prepared);
+    preview.gas = `0x${fees.gas.toString(16)}`;
+    if (fees.maxFeePerGas !== undefined) preview.maxFeePerGas = `0x${fees.maxFeePerGas.toString(16)}`;
+    if (fees.maxPriorityFeePerGas !== undefined) preview.maxPriorityFeePerGas = `0x${fees.maxPriorityFeePerGas.toString(16)}`;
+    if (fees.gasPrice !== undefined) preview.gasPrice = `0x${fees.gasPrice.toString(16)}`;
+    preview.feeWei = `0x${feeCeiling(fees.gas, fees.maxFeePerGas, fees.gasPrice).toString(16)}`;
+    if (typeof prepared.nonce === 'number') preview.nonce = prepared.nonce;
+  }
+  if (!to) return preview;
+
+  const code = await rpcRequest<Hex>(network, 'eth_getCode', [to, 'latest']).catch(() => undefined);
+  if (code !== undefined) preview.toIsContract = code !== '0x';
+
+  const state = await getState();
+  const watched = state.tokens.find((token) => token.networkId === network.id && token.address.toLowerCase() === to.toLowerCase());
+  const catalog = catalogTokensForChain(network.chainId).find((token) => token.address.toLowerCase() === to.toLowerCase());
+  if (watched) preview.asset = { symbol: watched.symbol, decimals: watched.decimals, ...(watched.name ? { name: watched.name } : {}) };
+  else if (catalog) preview.asset = { symbol: catalog.symbol, decimals: catalog.decimals, name: catalog.name };
+  else if (decodeCalldata(data)) {
+    const probed = await probeToken(network, to).catch(() => null);
+    if (probed && (probed.symbol !== undefined || probed.decimals !== undefined)) {
+      preview.asset = {
+        ...(probed.symbol === undefined ? {} : { symbol: probed.symbol }),
+        ...(probed.name === undefined ? {} : { name: probed.name }),
+        ...(probed.decimals === undefined ? {} : { decimals: probed.decimals }),
+      };
+    }
+  }
+  return preview;
 }
 
 async function requestApproval(input: Omit<PendingApproval, 'id' | 'createdAt' | 'network'>): Promise<void> {
@@ -639,6 +734,561 @@ async function refreshApprovalRow(id: string): Promise<ApprovalScanRecord | null
   return patchApprovalRecord(key, (current) => ({ ...current, rows: current.rows.map((entry) => entry.id === id ? refreshed : entry) }));
 }
 
+// --- NFTs -----------------------------------------------------------------
+// Same shape as the approvals inspector, and for the same reason: no hosted NFT indexer
+// covers a local chain or a private fork, so holdings are discovered by sweeping incoming
+// transfer logs on the configured RPC and then confirmed with a live ownerOf / balanceOf.
+// The sweep runs detached from the popup and writes progress into chrome.storage.local.
+//
+// Manually added items are kept in their own list so a rescan (or a scan that starts after
+// the mint block) never loses them; they are re-confirmed on chain like everything else.
+
+const NFT_KEPT_RECORDS = 4;
+const NFT_STALE_MS = 25_000;
+const NFT_WRITE_INTERVAL_MS = 400;
+
+interface NftWatchEntry { chainId: Hex; owner: Hex; collection: Hex; tokenId: string; standard: NftStandard }
+
+let activeNftScan: { key: string; cancelled: boolean } | null = null;
+
+async function readNftRecords(): Promise<Record<string, NftScanRecord>> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.nfts) as { nftScans?: Record<string, NftScanRecord> };
+  return stored.nftScans ?? {};
+}
+
+async function saveNftRecord(record: NftScanRecord): Promise<NftScanRecord> {
+  const records = await readNftRecords();
+  records[record.key] = record;
+  const kept = Object.values(records).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, NFT_KEPT_RECORDS);
+  await chrome.storage.local.set({ [STORAGE_KEYS.nfts]: Object.fromEntries(kept.map((entry) => [entry.key, entry])) });
+  return record;
+}
+
+async function patchNftRecord(key: string, patch: (record: NftScanRecord) => NftScanRecord, fallback?: NftScanRecord): Promise<NftScanRecord | null> {
+  const records = await readNftRecords();
+  const record = records[key] ?? fallback;
+  if (!record) return null;
+  return saveNftRecord({ ...patch(record), updatedAt: Date.now() });
+}
+
+async function readNftWatch(): Promise<NftWatchEntry[]> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.nftWatch) as { nftWatch?: NftWatchEntry[] };
+  return Array.isArray(stored.nftWatch) ? stored.nftWatch : [];
+}
+
+async function nftsContext() {
+  const state = await getState();
+  const status = await keyringStatus();
+  if (!status.address) throw new Error('Create or import an account first');
+  const key = `${state.activeNetwork.chainId}|${state.activeNetwork.rpcUrl}|${status.address.toLowerCase()}`;
+  const watch = (await readNftWatch()).filter((entry) =>
+    entry.chainId === state.activeNetwork.chainId && entry.owner.toLowerCase() === status.address!.toLowerCase());
+  return { state, status, address: status.address, key, watch };
+}
+
+async function startNftScan(params: Record<string, unknown>): Promise<NftScanRecord> {
+  const { state, address, key, watch } = await nftsContext();
+  if (activeNftScan) activeNftScan.cancelled = true;
+  const network = state.activeNetwork;
+  const latest = Number(BigInt(await rpcRequest<Hex>(network, 'eth_blockNumber')));
+  const forkBlock = await detectForkBlock(network);
+  const range = resolveScanRange({ latest, forkBlock, fromBlock: optionalNumber(params.fromBlock), lookback: optionalNumber(params.lookback) });
+  const chunkSize = optionalNumber(params.chunkSize) ?? DEFAULT_NFT_CHUNK_SIZE;
+  const previous = (await readNftRecords())[key];
+  const now = Date.now();
+  const record: NftScanRecord = {
+    key,
+    chainId: network.chainId,
+    rpcUrl: network.rpcUrl,
+    owner: address,
+    status: 'scanning',
+    phase: 'logs',
+    fromBlock: range.from,
+    toBlock: range.to,
+    cursor: range.from,
+    scannedBlocks: 0,
+    totalBlocks: Math.max(0, range.to - range.from + 1),
+    chunkSize,
+    candidates: 0,
+    confirmed: 0,
+    items: previous?.items ?? [], // keep the last result on screen while the rescan runs
+    startedAt: now,
+    updatedAt: now,
+    ...(forkBlock === undefined ? {} : { forkBlock }),
+  };
+  await saveNftRecord(record);
+  const scan = { key, cancelled: false };
+  activeNftScan = scan;
+  void runNftScan(scan, record, state, address, chunkSize, watch);
+  return record;
+}
+
+async function runNftScan(
+  scan: { key: string; cancelled: boolean },
+  initial: NftScanRecord,
+  state: Awaited<ReturnType<typeof getState>>,
+  address: Hex,
+  chunkSize: number,
+  watch: NftWatchEntry[],
+): Promise<void> {
+  const key = initial.key;
+  let lastWrite = 0;
+  let finish: (record: NftScanRecord) => NftScanRecord;
+  try {
+    const result = await scanNfts({
+      rpc: networkRpc(state.activeNetwork),
+      owner: address,
+      fromBlock: initial.fromBlock,
+      toBlock: initial.toBlock,
+      chunkSize,
+      manual: watch.map((entry) => ({ collection: entry.collection, tokenId: entry.tokenId, standard: entry.standard })),
+      metadataBudget: METADATA_BUDGET,
+      shouldCancel: () => scan.cancelled,
+      onProgress: async (progress) => {
+        if (Date.now() - lastWrite < NFT_WRITE_INTERVAL_MS) return;
+        lastWrite = Date.now();
+        await patchNftRecord(key, (current) => ({
+          ...current,
+          phase: progress.phase,
+          cursor: progress.cursor,
+          scannedBlocks: progress.scannedBlocks,
+          totalBlocks: progress.totalBlocks,
+          chunkSize: progress.chunkSize,
+          candidates: progress.candidates,
+          confirmed: progress.confirmed,
+        }), initial);
+      },
+    });
+    const cancelled = scan.cancelled || result.cancelled;
+    finish = (current) => ({
+      ...current,
+      status: cancelled ? 'cancelled' : 'done',
+      items: cancelled ? current.items : result.items,
+      dropped: cancelled ? current.dropped : result.dropped,
+      candidates: result.candidates,
+      cursor: result.scannedTo + 1,
+      scannedBlocks: cancelled ? current.scannedBlocks : current.totalBlocks,
+      finishedAt: Date.now(),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    finish = (current) => ({ ...current, status: 'error', error: message, finishedAt: Date.now() });
+  } finally {
+    if (activeNftScan === scan) activeNftScan = null;
+  }
+  await patchNftRecord(key, finish, initial);
+}
+
+async function cancelNftScan(): Promise<NftScanRecord | null> {
+  const { key } = await nftsContext();
+  if (activeNftScan?.key === key) activeNftScan.cancelled = true;
+  return patchNftRecord(key, (record) => record.status === 'scanning' ? { ...record, status: 'cancelled', finishedAt: Date.now() } : record);
+}
+
+async function nftsState() {
+  const { state, address, key } = await nftsContext();
+  const scanning = activeNftScan?.key === key;
+  let record = (await readNftRecords())[key] ?? null;
+  if (record && record.status === 'scanning' && !scanning && Date.now() - record.updatedAt > NFT_STALE_MS) {
+    record = await patchNftRecord(key, (current) => ({ ...current, status: 'interrupted' }));
+  }
+  return { key, owner: address, chainId: state.activeNetwork.chainId, rpcUrl: state.activeNetwork.rpcUrl, scanning, record };
+}
+
+/** Add a collection (and optionally one token ID) by hand - the reliable path on any chain. */
+async function addNftByAddress(params: Record<string, unknown>): Promise<NftScanRecord | null> {
+  const { state, address, key } = await nftsContext();
+  const collection = normalizeAddress(String(params.address ?? ''), 'contract address');
+  const tokenIdInput = String(params.tokenId ?? '').trim();
+  const resolved = await resolveManualNft(networkRpc(state.activeNetwork), address, collection, tokenIdInput === '' ? undefined : parseTokenId(tokenIdInput));
+
+  const watch = await readNftWatch();
+  const additions: NftWatchEntry[] = resolved.items.map((item) => ({
+    chainId: state.activeNetwork.chainId, owner: address, collection: item.collection, tokenId: item.tokenId, standard: item.standard,
+  }));
+  const merged = [...watch];
+  for (const entry of additions) {
+    const duplicate = merged.some((existing) =>
+      existing.chainId === entry.chainId
+      && existing.owner.toLowerCase() === entry.owner.toLowerCase()
+      && existing.collection.toLowerCase() === entry.collection.toLowerCase()
+      && existing.tokenId === entry.tokenId);
+    if (!duplicate) merged.push(entry);
+  }
+  await chrome.storage.local.set({ [STORAGE_KEYS.nftWatch]: merged });
+
+  const now = Date.now();
+  const fallback: NftScanRecord = {
+    key, chainId: state.activeNetwork.chainId, rpcUrl: state.activeNetwork.rpcUrl, owner: address,
+    status: 'done', phase: 'metadata', fromBlock: 0, toBlock: 0, cursor: 0, scannedBlocks: 0, totalBlocks: 0,
+    chunkSize: DEFAULT_NFT_CHUNK_SIZE, candidates: 0, confirmed: 0, items: [], startedAt: now, updatedAt: now,
+  };
+  return patchNftRecord(key, (record) => {
+    const items = [...record.items];
+    for (const item of resolved.items) {
+      const index = items.findIndex((existing) => existing.id === item.id);
+      if (index >= 0) items[index] = { ...items[index], ...item } as NftItem;
+      else items.push(item);
+    }
+    return { ...record, items: sortNftItems(items) };
+  }, fallback);
+}
+
+async function removeNft(id: string): Promise<NftScanRecord | null> {
+  const { state, address, key } = await nftsContext();
+  const watch = await readNftWatch();
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.nftWatch]: watch.filter((entry) =>
+      !(entry.chainId === state.activeNetwork.chainId
+        && entry.owner.toLowerCase() === address.toLowerCase()
+        && nftItemId(entry.collection, entry.tokenId) === id)),
+  });
+  return patchNftRecord(key, (record) => ({ ...record, items: record.items.filter((item) => item.id !== id) }));
+}
+
+/** Re-read one item's live ownership, so a transferred NFT drops off without a full rescan. */
+async function refreshNft(id: string): Promise<NftScanRecord | null> {
+  const { state, address, key } = await nftsContext();
+  const item = (await readNftRecords())[key]?.items.find((entry) => entry.id === id);
+  if (!item) return null;
+  const live = await confirmOwnership(networkRpc(state.activeNetwork), address, item);
+  return patchNftRecord(key, (record) => ({
+    ...record,
+    items: live
+      ? record.items.map((entry) => entry.id === id ? { ...entry, balance: live.balance.toString(10) } : entry)
+      : record.items.filter((entry) => entry.id !== id),
+  }));
+}
+
+/**
+ * On-demand art. Only fully on-chain (`data:`) images come back - a remote image is never
+ * fetched - and nothing here is persisted, because the extension has no `unlimitedStorage`
+ * and on-chain SVGs would exhaust the quota within a few tokens.
+ */
+async function nftArt(params: Record<string, unknown>): Promise<{ image?: string; oversize?: boolean }> {
+  const { state } = await nftsContext();
+  const collection = getAddress(String(params.collection ?? '')) as Hex;
+  const standard: NftStandard = params.standard === 'erc1155' ? 'erc1155' : 'erc721';
+  return readTokenArt(networkRpc(state.activeNetwork), collection, standard, BigInt(parseTokenId(String(params.tokenId ?? ''))));
+}
+
+// --- send: native coin, ERC-20, ERC-721 / ERC-1155 ------------------------
+// A wallet-initiated send does NOT go through `requestApproval`: that opens a second window
+// and blocks on a resolver held in a module-level Map, which a service-worker eviction
+// destroys - fine for a dapp request that can be retried from the page, wrong for a transfer
+// the user started inside the wallet. The confirmation is an in-popup review card showing
+// the exact call (the approvals tab already works this way), and signing goes through the
+// same offscreen keyring and the same configured RPC.
+
+const SEND_KEPT_RECORDS = 12;
+const SEND_RECEIPT_TIMEOUT_MS = 180_000;
+const SEND_STALE_MS = 20_000;
+
+let activeSend = false;                 // one send is signed at a time
+const sendWatchers = new Set<string>(); // record ids with a live receipt watcher in this worker
+
+async function readSendRecords(): Promise<SendRecord[]> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.sends) as { sendTxs?: SendRecord[] };
+  return Array.isArray(stored.sendTxs) ? stored.sendTxs : [];
+}
+
+async function writeSendRecords(records: SendRecord[]): Promise<void> {
+  const kept = [...records].sort((a, b) => b.createdAt - a.createdAt).slice(0, SEND_KEPT_RECORDS);
+  await chrome.storage.local.set({ [STORAGE_KEYS.sends]: kept });
+}
+
+/** Read-modify-write against storage, never against a captured copy (see patchApprovalRecord). */
+async function patchSendRecord(id: string, patch: (record: SendRecord) => SendRecord): Promise<SendRecord | null> {
+  const records = await readSendRecords();
+  const found = records.find((entry) => entry.id === id);
+  if (!found) return null;
+  const next: SendRecord = { ...patch(found), updatedAt: Date.now() };
+  await writeSendRecords(records.map((entry) => entry.id === id ? next : entry));
+  return next;
+}
+
+interface ResolvedSend {
+  draft: SendDraft;
+  call: SendCall;
+  symbol: string;
+  decimals: number;
+  amountBase: bigint;
+  amountText: string;
+  amountProvided: boolean;
+  warnings: string[];
+}
+
+/** Symbol/decimals for the asset being sent: the watched token list first, then the chain. */
+async function sendAssetMetadata(state: Awaited<ReturnType<typeof getState>>, kind: SendAssetKind, asset: Hex): Promise<{ symbol: string; decimals: number }> {
+  if (kind === 'native') return { symbol: state.activeNetwork.symbol, decimals: NATIVE_DECIMALS };
+  const watched = state.tokens.find((token) => token.networkId === state.activeNetwork.id && token.address.toLowerCase() === asset.toLowerCase());
+  if (watched && kind === 'erc20') return { symbol: watched.symbol, decimals: watched.decimals };
+  const probed = await probeToken(state.activeNetwork, asset);
+  if (kind !== 'erc20') return { symbol: probed.symbol ?? probed.name ?? 'NFT', decimals: 0 };
+  if (probed.decimals === undefined) throw new Error('That contract does not report decimals(), so an amount cannot be scaled safely. Add it as a token first with explicit decimals.');
+  return { symbol: probed.symbol ?? watched?.symbol ?? 'TOKEN', decimals: probed.decimals };
+}
+
+/**
+ * Turn the popup's raw form values into the exact call that will be signed. Both SEND_QUOTE
+ * and SEND_SUBMIT go through here: the submit path never trusts a call built by the popup.
+ */
+async function resolveSend(state: Awaited<ReturnType<typeof getState>>, from: Hex, params: Record<string, unknown>): Promise<ResolvedSend> {
+  const kind = String(params.kind ?? 'native') as SendAssetKind;
+  if (kind !== 'native' && kind !== 'erc20' && kind !== 'erc721' && kind !== 'erc1155') throw new Error('Unknown asset kind');
+  const recipient = normalizeRecipient(String(params.to ?? ''), from);
+  const asset = kind === 'native' ? undefined : getAddress(String(params.asset ?? '')) as Hex;
+  if (kind !== 'native' && !asset) throw new Error('Pick an asset to send');
+  const { symbol, decimals } = await sendAssetMetadata(state, kind, asset ?? (from as Hex));
+
+  const rawAmount = String(params.amount ?? '').trim();
+  const amountProvided = rawAmount !== '';
+  const tokenId = kind === 'erc721' || kind === 'erc1155' ? parseTokenId(String(params.tokenId ?? '')) : undefined;
+
+  let amountBase: bigint;
+  if (kind === 'erc1155') amountBase = amountProvided ? parseTokenCount(rawAmount) : 1n;
+  else if (kind === 'erc721') amountBase = 1n;
+  else amountBase = amountProvided ? parseAmount(rawAmount, decimals) : 0n;
+
+  const draft: SendDraft = {
+    kind,
+    to: recipient.address,
+    ...(asset ? { asset } : {}),
+    ...(tokenId === undefined ? {} : { tokenId }),
+    amount: amountBase,
+  };
+  const warnings = [...recipient.warnings];
+  if ((kind === 'native' || kind === 'erc20') && amountProvided && amountBase === 0n) {
+    warnings.push('The amount is zero, so this transfer moves nothing and still costs a fee.');
+  }
+  return {
+    draft,
+    call: buildSendCall(draft, from),
+    symbol,
+    decimals,
+    amountBase,
+    amountText: kind === 'erc721' ? '1' : kind === 'erc1155' ? amountBase.toString(10) : formatAmount(amountBase, decimals),
+    amountProvided,
+    warnings,
+  };
+}
+
+/** One wording for "you cannot afford this", wherever it is detected. */
+function insufficientNativeMessage(symbol: string, balance: bigint, feeWei: bigint, nodeSaid?: string): string {
+  const spendable = maxSendableNative(balance, feeWei);
+  return `Not enough ${symbol}. The account holds ${formatAmount(balance, NATIVE_DECIMALS)} and the fee ceiling is ${formatAmount(feeWei, NATIVE_DECIMALS)}, so the most you can send right now is ${formatAmount(spendable, NATIVE_DECIMALS)}.${nodeSaid ? ` (Node said: ${nodeSaid})` : ''}`;
+}
+
+/** Ask the node what this call costs. Estimation failures are surfaced with the node's own words. */
+async function prepareSendTransaction(network: NetworkConfig, from: Hex, call: SendCall): Promise<Record<string, unknown>> {
+  return prepareTransaction(network, { to: call.to, data: call.data, value: `0x${call.value.toString(16)}` }, from);
+}
+
+function feeFieldsOf(transaction: Record<string, unknown>): { gas: bigint; maxFeePerGas?: bigint; maxPriorityFeePerGas?: bigint; gasPrice?: bigint } {
+  const pick = (key: string): bigint | undefined => typeof transaction[key] === 'bigint' ? transaction[key] as bigint : undefined;
+  return { gas: pick('gas') ?? 0n, maxFeePerGas: pick('maxFeePerGas'), maxPriorityFeePerGas: pick('maxPriorityFeePerGas'), gasPrice: pick('gasPrice') };
+}
+
+async function readAssetBalance(network: NetworkConfig, kind: SendAssetKind, owner: Hex, asset: Hex | undefined, decimals: number, tokenId?: string): Promise<bigint> {
+  if (kind === 'native' || !asset) return BigInt(await rpcRequest<Hex>(network, 'eth_getBalance', [owner, 'latest']));
+  if (kind === 'erc20') {
+    const balance = await readTokenBalance(network, { id: '', networkId: '', address: asset, symbol: '', decimals }, owner);
+    return BigInt(balance.raw);
+  }
+  if (kind === 'erc1155' && tokenId !== undefined) return (await readErc1155Balance(networkRpc(network), asset, owner, BigInt(tokenId))) ?? 0n;
+  return 1n;
+}
+
+async function sendQuote(params: Record<string, unknown>): Promise<SendQuote> {
+  const state = await getState();
+  const status = await keyringStatus();
+  if (!status.address) throw new Error('Create or import an account first');
+  const from = status.address;
+  const network = state.activeNetwork;
+  const resolved = await resolveSend(state, from, params);
+
+  const [nativeBalance, assetBalance, recipientCode] = await Promise.all([
+    rpcRequest<Hex>(network, 'eth_getBalance', [from, 'latest']).then(BigInt),
+    readAssetBalance(network, resolved.draft.kind, from, resolved.draft.asset, resolved.decimals, resolved.draft.tokenId),
+    rpcRequest<Hex>(network, 'eth_getCode', [resolved.draft.to, 'latest']).catch(() => '0x' as Hex),
+  ]);
+
+  // Balance checks come BEFORE the estimate for non-native assets: the node would revert the
+  // estimate with its own wording ("ERC1155: insufficient balance for transfer"), and the
+  // wallet can say the same thing with the numbers the user needs.
+  if (resolved.draft.kind !== 'native' && resolved.amountBase > assetBalance) {
+    const held = resolved.draft.kind === 'erc20' ? formatAmount(assetBalance, resolved.decimals) : assetBalance.toString(10);
+    throw new Error(`Not enough ${resolved.symbol}. This account holds ${held}, and the transfer would move ${resolved.amountText}.`);
+  }
+
+  // Estimate the real call first. If that fails only because the value does not fit, a
+  // zero-value estimate still yields honest gas and fee numbers, which turn "execution
+  // reverted" into a number the user can act on.
+  let transaction: Record<string, unknown>;
+  try {
+    transaction = await prepareSendTransaction(network, from, resolved.call);
+  } catch (error) {
+    if (resolved.draft.kind !== 'native' || !resolved.amountProvided) throw error;
+    const probe = await prepareSendTransaction(network, from, buildSendCall({ ...resolved.draft, amount: 0n }, from)).catch(() => null);
+    if (!probe) throw error;
+    const probeFees = feeFieldsOf(probe);
+    const ceiling = feeCeiling(probeFees.gas, probeFees.maxFeePerGas, probeFees.gasPrice);
+    throw new Error(insufficientNativeMessage(network.symbol, nativeBalance, ceiling, error instanceof Error ? error.message : String(error)));
+  }
+
+  const fees = feeFieldsOf(transaction);
+  const feeWei = feeCeiling(fees.gas, fees.maxFeePerGas, fees.gasPrice);
+  const spendable = resolved.draft.kind === 'native'
+    ? formatAmount(maxSendableNative(nativeBalance, feeWei), NATIVE_DECIMALS)
+    : resolved.draft.kind === 'erc20'
+      ? formatAmount(assetBalance, resolved.decimals)
+      : assetBalance.toString(10);
+
+  // Affordability is arithmetic against balances just read from chain, not a judgement about
+  // the transfer, so it is refused here rather than warned about. Some nodes (anvil among
+  // them) do not enforce the balance in eth_estimateGas, so an unaffordable send would
+  // otherwise sail through the estimate and only fail at broadcast.
+  if (resolved.draft.kind === 'native' && resolved.amountBase + feeWei > nativeBalance) {
+    throw new Error(insufficientNativeMessage(network.symbol, nativeBalance, feeWei));
+  }
+  if (resolved.draft.kind !== 'native' && feeWei > nativeBalance) {
+    throw new Error(`This account does not hold enough ${network.symbol} to pay the fee: the ceiling is ${formatAmount(feeWei, NATIVE_DECIMALS)} ${network.symbol} and the balance is ${formatAmount(nativeBalance, NATIVE_DECIMALS)}.`);
+  }
+
+  const warnings = [...resolved.warnings];
+  if (recipientCode && recipientCode !== '0x') {
+    warnings.push('The recipient is a contract, not a plain account. Make sure it can receive this asset.');
+  }
+
+  const hex = (value: bigint): Hex => `0x${value.toString(16)}`;
+  return {
+    kind: resolved.draft.kind,
+    from,
+    to: resolved.draft.to,
+    ...(resolved.draft.asset ? { asset: resolved.draft.asset } : {}),
+    symbol: resolved.symbol,
+    decimals: resolved.decimals,
+    amount: resolved.amountText,
+    ...(resolved.draft.tokenId === undefined ? {} : { tokenId: resolved.draft.tokenId }),
+    call: { to: resolved.call.to, data: resolved.call.data, value: hex(resolved.call.value), summary: resolved.call.summary },
+    gas: hex(fees.gas),
+    ...(fees.maxFeePerGas === undefined ? {} : { maxFeePerGas: hex(fees.maxFeePerGas) }),
+    ...(fees.maxPriorityFeePerGas === undefined ? {} : { maxPriorityFeePerGas: hex(fees.maxPriorityFeePerGas) }),
+    ...(fees.gasPrice === undefined ? {} : { gasPrice: hex(fees.gasPrice) }),
+    feeWei: hex(feeWei),
+    assetBalance: hex(assetBalance),
+    nativeBalance: hex(nativeBalance),
+    spendable,
+    networkName: network.name,
+    chainId: network.chainId,
+    rpcUrl: network.rpcUrl,
+    nativeSymbol: network.symbol,
+    warnings,
+    recipientIsContract: Boolean(recipientCode) && recipientCode !== '0x',
+  };
+}
+
+/**
+ * Sign and broadcast. The record is written with its hash *before* the receipt is waited on:
+ * the wait is a `setTimeout` loop that an MV3 eviction can kill, and a hash that only ever
+ * existed in worker memory is exactly the silent hang this has to avoid.
+ */
+async function sendSubmit(params: Record<string, unknown>): Promise<SendRecord> {
+  const state = await getState();
+  const status = await keyringStatus();
+  if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Unlock the wallet to send');
+  if (activeSend) throw new Error('A send is already being signed - wait for it to broadcast');
+  const from = status.address;
+  const network = state.activeNetwork;
+  const resolved = await resolveSend(state, from, params);
+  if (resolved.draft.kind !== 'erc721' && !resolved.amountProvided) throw new Error('Enter an amount');
+
+  activeSend = true;
+  const now = Date.now();
+  const record: SendRecord = {
+    id: crypto.randomUUID(),
+    chainId: network.chainId,
+    rpcUrl: network.rpcUrl,
+    from,
+    to: resolved.draft.to,
+    kind: resolved.draft.kind,
+    ...(resolved.draft.asset ? { asset: resolved.draft.asset } : {}),
+    symbol: resolved.symbol,
+    amount: resolved.amountText,
+    ...(resolved.draft.tokenId === undefined ? {} : { tokenId: resolved.draft.tokenId }),
+    status: 'signing',
+    createdAt: now,
+    updatedAt: now,
+  };
+  await writeSendRecords([...(await readSendRecords()), record]);
+
+  try {
+    const transaction = await prepareSendTransaction(network, from, resolved.call);
+    const { raw } = await keyring<{ raw: Hex }>('SIGN_TRANSACTION', { address: from, transaction: serializeTransaction(transaction) });
+    const hash = await rpcRequest<Hex>(network, 'eth_sendRawTransaction', [raw]);
+    const broadcast = await patchSendRecord(record.id, (current) => ({ ...current, status: 'pending', hash }));
+    void watchSend(record.id, network, hash);
+    return broadcast ?? { ...record, status: 'pending', hash };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return (await patchSendRecord(record.id, (current) => ({ ...current, status: 'failed', error: message }))) ?? { ...record, status: 'failed', error: message };
+  } finally {
+    activeSend = false;
+  }
+}
+
+/** Best-effort receipt watch. Resumable: the hash is already durable in storage. */
+async function watchSend(id: string, network: NetworkConfig, hash: Hex): Promise<void> {
+  if (sendWatchers.has(id)) return;
+  sendWatchers.add(id);
+  try {
+    const deadline = Date.now() + SEND_RECEIPT_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const receipt = await rpcRequest<{ status?: Hex; blockNumber?: Hex; gasUsed?: Hex } | null>(network, 'eth_getTransactionReceipt', [hash]).catch(() => null);
+      if (receipt) {
+        const reverted = receipt.status !== undefined && BigInt(receipt.status) === 0n;
+        await patchSendRecord(id, (current) => ({
+          ...current,
+          status: reverted ? 'failed' : 'confirmed',
+          ...(reverted ? { error: 'The transaction reverted on chain. The fee was still spent.' } : {}),
+          ...(receipt.blockNumber ? { blockNumber: Number(BigInt(receipt.blockNumber)) } : {}),
+          ...(receipt.gasUsed ? { gasUsed: receipt.gasUsed } : {}),
+        }));
+        return;
+      }
+      // Heartbeat, so a stalled watcher is distinguishable from an evicted one.
+      await patchSendRecord(id, (current) => current);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+  } finally {
+    sendWatchers.delete(id);
+  }
+}
+
+/**
+ * Storage-only, except for one recovery case: a record still marked pending with no live
+ * watcher and a stale heartbeat means the worker was evicted mid-wait, so the watch is
+ * restarted from the stored hash. That is what makes a send converge instead of hanging.
+ */
+async function sendState() {
+  const state = await getState();
+  const status = await keyringStatus();
+  const records = (await readSendRecords()).filter((record) =>
+    record.chainId === state.activeNetwork.chainId
+    && record.rpcUrl === state.activeNetwork.rpcUrl
+    && (!status.address || record.from.toLowerCase() === status.address.toLowerCase()));
+  for (const record of records) {
+    if (record.status !== 'pending' || !record.hash) continue;
+    if (sendWatchers.has(record.id) || Date.now() - record.updatedAt < SEND_STALE_MS) continue;
+    void watchSend(record.id, state.activeNetwork, record.hash);
+  }
+  return {
+    records,
+    busy: activeSend || records.some((record) => record.status === 'signing' || record.status === 'pending'),
+    explorer: state.activeNetwork.explorer,
+  };
+}
+
 async function handleProvider(method: string, params: unknown[], origin: string, tabId?: number): Promise<unknown> {
   const state = await getState();
   const status = await keyringStatus();
@@ -693,7 +1343,8 @@ async function handleProvider(method: string, params: unknown[], origin: string,
     case 'sendTransaction': {
       requirePermission(origin, state.permissions, status.address);
       if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Wallet is locked');
-      await requestApproval({ kind: 'transaction', origin, title: 'Sign and send transaction', payload: params[0] });
+      const preview = await buildTransactionPreview(state.activeNetwork, status.address, params[0]);
+      await requestApproval({ kind: 'transaction', origin, title: 'Sign and send transaction', payload: params[0], ...(preview ? { preview } : {}) });
       const transaction = await prepareTransaction(state.activeNetwork, params[0], status.address);
       const { raw } = await keyring<{ raw: Hex }>('SIGN_TRANSACTION', { address: status.address, transaction: serializeTransaction(transaction) });
       return rpcRequest(state.activeNetwork, 'eth_sendRawTransaction', [raw]);
@@ -881,6 +1532,23 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
     case 'APPROVALS_REVOKE': return startApprovalActions(Array.isArray(params.ids) ? params.ids.map(String) : []);
     case 'APPROVALS_EDIT': return startApprovalActions([String(params.id)], String(params.amount ?? ''));
     case 'APPROVALS_REFRESH': return refreshApprovalRow(String(params.id));
+
+    // Send. QUOTE prices the exact call (and is where Max comes from); SUBMIT signs and
+    // broadcasts, persisting the hash before it waits for a receipt; STATE is storage-only
+    // apart from restarting a watch the worker lost.
+    // NFTs. Same detached-scan contract as approvals; NFTS_ART is a live read that is
+    // deliberately never persisted.
+    case 'NFTS_STATE': return nftsState();
+    case 'NFTS_SCAN': return startNftScan(params);
+    case 'NFTS_CANCEL': return cancelNftScan();
+    case 'NFTS_ADD': return addNftByAddress(params);
+    case 'NFTS_REMOVE': return removeNft(String(params.id));
+    case 'NFTS_REFRESH': return refreshNft(String(params.id));
+    case 'NFTS_ART': return nftArt(params);
+
+    case 'SEND_QUOTE': return sendQuote(params);
+    case 'SEND_SUBMIT': return sendSubmit(params);
+    case 'SEND_STATE': return sendState();
 
     case 'PERMISSION_REVOKE': {
       const { permissions } = await getState();

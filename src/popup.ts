@@ -2,6 +2,8 @@ import type { AccountMeta, NetworkConfig, SitePermission, TokenConfig } from './
 import { shortAddress } from './shared';
 import { NETWORK_CATALOG, TOKEN_CATALOG, catalogTokensForChain, type CatalogNetwork } from './catalog';
 import { formatAllowance, formatExpiry, kindLabel, revokeCall, type ApprovalRow, type ApprovalScanRecord, type ApprovalTxState } from './approvals';
+import { explorerTxUrl, formatFee, formatGasPrice, sendRecordLabel, type SendAssetKind, type SendQuote, type SendRecord } from './send';
+import type { NftItem, NftScanRecord } from './nfts';
 
 type Hex = `0x${string}`;
 
@@ -38,12 +40,34 @@ type ApprovalsState = {
 const app = document.querySelector<HTMLElement>('#app')!;
 let state: UiState | null = null;
 
+type SendState = { records: SendRecord[]; busy: boolean; explorer?: string };
+
+/** The send composer's own state. Held here so a re-render never loses what was typed. */
+type SendForm = {
+  kind: SendAssetKind;
+  asset?: Hex;
+  tokenId?: string;
+  /** Label for a fixed (NFT) asset the composer was opened on. */
+  assetLabel?: string;
+  /** Held balance for an asset the token list does not carry (an NFT), in whole units. */
+  heldBalance?: string;
+  to: string;
+  amount: string;
+  step: 'form' | 'review';
+  quote: SendQuote | null;
+  busy: boolean;
+  error: string;
+};
+
 // view routing
-let view: 'main' | 'create' | 'import' | 'reveal-seed' | 'reveal-key' = 'main';
-let tab: 'tokens' | 'sites' | 'approvals' = 'tokens';
+let view: 'main' | 'create' | 'import' | 'reveal-seed' | 'reveal-key' | 'send' = 'main';
+let tab: 'tokens' | 'nfts' | 'sites' | 'approvals' = 'tokens';
 let menu: 'none' | 'account' | 'network' = 'none';
 let feedback = '';
 let feedbackError = false;
+// The value whose inline copy chip is currently showing its "copied" tick.
+let copiedValue: string | null = null;
+let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
 // approvals tab (fetched separately from GET_STATE: it must poll without re-reading balances)
 let approvals: ApprovalsState | null = null;
@@ -53,6 +77,27 @@ let approvalRange = 'auto';
 let approvalConfirm: { ids: string[]; kind: 'revoke' } | null = null;
 let approvalEdit: string | null = null; // row id whose inline "set an exact allowance" form is open
 let approvalPoll: ReturnType<typeof setTimeout> | null = null;
+
+// nfts tab (same detached-scan contract as approvals)
+type NftsState = { key: string; owner: Hex; chainId: Hex; rpcUrl: string; scanning: boolean; record: NftScanRecord | null };
+let nfts: NftsState | null = null;
+let nftsLoading = false;
+let nftRange = 'auto';
+let nftPoll: ReturnType<typeof setTimeout> | null = null;
+/**
+ * On-chain art, fetched on demand and cached only in this popup's memory. Never written to
+ * storage: a few fully-on-chain SVGs would exhaust chrome.storage.local, which has no
+ * unlimitedStorage permission here. The reason is carried alongside the image so a failed
+ * read is never reported as one of the other outcomes.
+ */
+type NftArtResult = { image?: string; reason?: 'oversize' | 'empty' | 'error' };
+const nftArt = new Map<string, NftArtResult>();
+let nftArtInFlight = false;
+
+// send composer + the recent-send strip on the wallet view
+let send: SendForm | null = null;
+let sends: SendState | null = null;
+let sendPoll: ReturnType<typeof setTimeout> | null = null;
 
 // create-wallet flow (the seed is held only in this popup's memory until the final commit)
 type CreateFlow = { step: 1 | 2 | 3; wordCount: 12 | 24; passphrase: string; mnemonic: string; saved: boolean; quiz: number[] };
@@ -83,8 +128,10 @@ async function refresh(message = '') {
     state = await call<UiState>('GET_STATE');
     render();
     // The approvals record is keyed by (chain, RPC, account), so any state change that can
-    // switch those has to re-read it.
+    // switch those has to re-read it. Send records are filtered the same way.
     if (view === 'main' && menu === 'none' && tab === 'approvals') void loadApprovals();
+    if (view === 'main' && menu === 'none' && tab === 'nfts') void loadNfts();
+    if (view === 'main' && menu === 'none' && state.keyring.unlocked) void loadSends();
   } catch (error) {
     app.innerHTML = `<h1 class="center">Something went wrong</h1><div class="error">${escapeHtml(error instanceof Error ? error.message : error)}</div><button id="retry">Retry</button>`;
     document.querySelector('#retry')?.addEventListener('click', () => void refresh());
@@ -124,6 +171,20 @@ function tokenIcon(token: { symbol: string; logo?: string }, size = 30): string 
 
 function wordmark(): string {
   return `<div class="pop-wm"><span>U</span>nited Starship</div>`;
+}
+
+/**
+ * A truncated value (contract address, RPC URL) that copies itself on click. The "copied"
+ * tick is local to the chip rather than the page-level feedback banner: these sit inside
+ * list rows, and a banner at the top of the popup reads as unrelated to the row clicked.
+ */
+function copyChip(value: string, options: { display?: string; title?: string } = {}): string {
+  const copied = copiedValue === value;
+  const display = options.display ?? shortAddress(value);
+  const title = options.title ?? 'Copy';
+  return `<button class="copy-chip${copied ? ' copied' : ''}" data-copy-value="${escapeHtml(value)}" title="${escapeHtml(`${title}: ${value}`)}" aria-label="${escapeHtml(`${title}: ${value}`)}">
+    <span class="address">${escapeHtml(display)}</span><span class="copy-ico">${copied ? '✓' : '⧉'}</span>
+  </button>`;
 }
 
 function feedbackHtml(): string {
@@ -311,16 +372,22 @@ function accountMenuView(current: UiState): string {
 // --- network switcher ----------------------------------------------------
 
 function networkMenuView(current: UiState): string {
+  // Each configured network shows the endpoint it will actually talk to. This is where the
+  // active RPC URL lives now that the balance card no longer carries it - the thing the
+  // caution bar asks you to verify has to stay one tap away, and copyable.
   const configured = current.networks.map((network) => {
     const isActive = network.id === current.activeNetworkId;
     return `
       <div class="net-row ${isActive ? 'active' : ''}">
-        <button class="net-pick" data-switch-network="${escapeHtml(network.id)}">
-          ${networkIcon(network)}
-          <span class="net-meta"><span class="net-name">${escapeHtml(network.name)}</span><span class="address">chain ${escapeHtml(network.chainId)}</span></span>
-          ${isActive ? '<span class="check">✓</span>' : ''}
-        </button>
-        <button class="small danger" data-remove-network="${escapeHtml(network.id)}">Remove</button>
+        <div class="net-row-main">
+          <button class="net-pick" data-switch-network="${escapeHtml(network.id)}">
+            ${networkIcon(network)}
+            <span class="net-meta"><span class="net-name">${escapeHtml(network.name)}</span><span class="address">chain ${escapeHtml(network.chainId)} · ${escapeHtml(network.symbol)}</span></span>
+            ${isActive ? '<span class="check">✓</span>' : ''}
+          </button>
+          <button class="small danger" data-remove-network="${escapeHtml(network.id)}">Remove</button>
+        </div>
+        <div class="net-rpc">${copyChip(network.rpcUrl, { display: network.rpcUrl, title: 'Copy RPC URL' })}</div>
       </div>`;
   }).join('');
   const configuredChainIds = new Set(current.networks.map((n) => `${n.chainId}|${n.rpcUrl}`));
@@ -348,6 +415,128 @@ function networkMenuView(current: UiState): string {
     <p class="muted dim">No network allowlist. Any chain ID, any HTTP(S) RPC host - local, forked or live - passed through verbatim.</p>`;
 }
 
+// --- send ----------------------------------------------------------------
+
+function sendAssetValue(form: SendForm): string {
+  return form.kind === 'native' ? 'native' : `${form.kind}:${form.asset}`;
+}
+
+function sendSymbol(current: UiState, form: SendForm): string {
+  if (form.kind === 'native') return current.activeNetwork.symbol;
+  const token = current.tokens.find((entry) => entry.networkId === current.activeNetworkId && entry.address.toLowerCase() === form.asset?.toLowerCase());
+  return token?.symbol ?? form.assetLabel ?? 'asset';
+}
+
+function sendBalanceText(current: UiState, form: SendForm): string {
+  if (form.kind === 'native') return current.nativeBalance ? `${fmtBalance(current.nativeBalance.formatted)} ${current.activeNetwork.symbol}` : 'unavailable';
+  // An NFT is not in the watched-token list, so its held count comes from the tab that
+  // opened the composer; falling through to "unknown" would be wrong, not just unhelpful.
+  if (form.heldBalance !== undefined) return `${form.heldBalance} held`;
+  const token = current.tokens.find((entry) => entry.networkId === current.activeNetworkId && entry.address.toLowerCase() === form.asset?.toLowerCase());
+  const balance = token ? current.tokenBalances[token.id]?.formatted : undefined;
+  if (balance !== undefined) return `${fmtBalance(balance)} ${token?.symbol ?? ''}`.trim();
+  return form.quote ? `${fmtBalance(form.quote.spendable)} ${form.quote.symbol}` : 'reading…';
+}
+
+function kv(label: string, value: string, mono = false): string {
+  return `<div class="kv"><span class="kv-k">${escapeHtml(label)}</span><span class="kv-v${mono ? ' address' : ''}">${escapeHtml(value)}</span></div>`;
+}
+
+function sendReviewHtml(form: SendForm): string {
+  const quote = form.quote;
+  if (!quote) return '';
+  const isNft = quote.kind === 'erc721' || quote.kind === 'erc1155';
+  const feeText = formatFee(BigInt(quote.feeWei), quote.nativeSymbol);
+  const perGas = quote.maxFeePerGas ?? quote.gasPrice ?? '0x0';
+  const total = quote.kind === 'native' ? BigInt(quote.call.value) + BigInt(quote.feeWei) : BigInt(quote.feeWei);
+  return `
+    <div class="card send-review">
+      <strong>Confirm this transfer</strong>
+      <div class="kv-list">
+        ${kv('Sending', isNft ? `${quote.symbol} #${quote.tokenId}${quote.kind === 'erc1155' ? ` × ${quote.amount}` : ''}` : `${quote.amount} ${quote.symbol}`)}
+        ${kv('To', quote.to, true)}
+        ${quote.asset ? kv('Contract', quote.asset, true) : ''}
+        ${kv('Network', `${quote.networkName} · chain ${quote.chainId}`)}
+        ${kv('RPC', quote.rpcUrl, true)}
+        ${kv('Gas', `${BigInt(quote.gas).toLocaleString()} @ ${formatGasPrice(BigInt(perGas))}`)}
+        ${kv('Fee ceiling', feeText)}
+        ${kv(quote.kind === 'native' ? 'Total debit' : 'Costs', formatFee(total, quote.nativeSymbol))}
+      </div>
+      <ul class="apr-calls">
+        <li>
+          <span class="address">${escapeHtml(quote.call.summary.replaceAll(quote.to, shortAddress(quote.to)).replaceAll(quote.from, shortAddress(quote.from)))}</span>
+          <span class="address dim">to ${escapeHtml(shortAddress(quote.call.to))} · value ${escapeHtml(BigInt(quote.call.value).toString(10))} wei${quote.call.data === '0x' ? '' : ` · ${escapeHtml(quote.call.data.slice(0, 10))}…`}</span>
+        </li>
+      </ul>
+      ${quote.warnings.map((warning) => `<div class="send-warn">${escapeHtml(warning)}</div>`).join('')}
+      <p class="muted dim">Signed by this account's key in the wallet's keyring and broadcast to the RPC above. Nothing is simulated, scored, or sent anywhere else.</p>
+      <div class="row">
+        <button class="small secondary" id="send-back" ${form.busy ? 'disabled' : ''}>Back</button>
+        <button class="small" id="send-go" ${form.busy ? 'disabled' : ''}>${form.busy ? 'Signing…' : 'Sign and send'}</button>
+      </div>
+    </div>`;
+}
+
+function sendView(current: UiState): string {
+  if (!send) return '';
+  const form = send;
+  const tokens = current.tokens.filter((token) => token.networkId === current.activeNetworkId);
+  const isNft = form.kind === 'erc721' || form.kind === 'erc1155';
+  const symbol = sendSymbol(current, form);
+  const head = `
+    <div class="menu-head"><button class="icon-btn" id="send-close" aria-label="Back">‹</button><strong>Send</strong></div>
+    ${form.error ? `<div class="error">${escapeHtml(form.error)}</div>` : ''}`;
+
+  if (form.step === 'review') return `${head}${sendReviewHtml(form)}`;
+
+  const assetField = isNft
+    ? `<div class="kv-list send-fixed">${kv('Item', `${form.assetLabel ?? symbol} #${form.tokenId}`)}${kv('Contract', form.asset ?? '', true)}</div>`
+    : `<label>Asset
+        <select name="asset" id="send-asset">
+          <option value="native" ${form.kind === 'native' ? 'selected' : ''}>${escapeHtml(current.activeNetwork.symbol)} · native coin</option>
+          ${tokens.map((token) => `<option value="erc20:${escapeHtml(token.address)}" ${form.asset?.toLowerCase() === token.address.toLowerCase() ? 'selected' : ''}>${escapeHtml(token.symbol)} · ${escapeHtml(shortAddress(token.address))}</option>`).join('')}
+        </select>
+      </label>`;
+
+  const amountField = form.kind === 'erc721' ? '' : `
+    <label>
+      <span class="row between"><span>${form.kind === 'erc1155' ? 'How many' : 'Amount'}</span><button type="button" class="linkish" id="send-max">Max</button></span>
+      <input name="amount" inputmode="decimal" autocomplete="off" required value="${escapeHtml(form.amount)}" placeholder="${form.kind === 'erc1155' ? 'e.g. 1' : 'e.g. 0.25'}" />
+    </label>
+    <p class="muted dim send-bal">Balance: ${escapeHtml(sendBalanceText(current, form))}</p>`;
+
+  return `
+    ${head}
+    <form id="send-form" class="stack card">
+      ${assetField}
+      <label>To<input name="to" autocomplete="off" autocapitalize="off" spellcheck="false" required value="${escapeHtml(form.to)}" placeholder="0x… recipient address" /></label>
+      ${amountField}
+      <button ${form.busy ? 'disabled' : ''}>${form.busy ? 'Estimating…' : 'Review'}</button>
+    </form>
+    <p class="muted dim">The recipient is checked for shape and EIP-55 checksum only. There is no address book, no name resolution and no scam list: verify the address and the network yourself.</p>`;
+}
+
+/** The pending/confirmed strip under the balance card. */
+function sendActivityHtml(current: UiState): string {
+  const records = sends?.records ?? [];
+  if (!records.length) return '';
+  return `<div class="act-list">${records.slice(0, 3).map((record) => {
+    const url = record.hash ? explorerTxUrl(sends?.explorer, record.hash) : undefined;
+    const state = record.status === 'confirmed' ? 'ok' : record.status === 'failed' ? 'bad' : 'pending';
+    const label = record.status === 'confirmed' ? 'Confirmed' : record.status === 'failed' ? 'Failed' : record.status === 'signing' ? 'Signing…' : 'Pending';
+    return `
+      <div class="act-row ${state}">
+        <span class="act-dot"></span>
+        <span class="act-meta">
+          <span class="act-title">${escapeHtml(`${label} · ${sendRecordLabel(record)}`)}</span>
+          <span class="address">to ${escapeHtml(shortAddress(record.to))}${record.blockNumber ? ` · block ${record.blockNumber.toLocaleString()}` : ''}</span>
+          ${record.error ? `<span class="act-err">${escapeHtml(record.error)}</span>` : ''}
+        </span>
+        ${record.hash ? `<span class="act-hash">${copyChip(record.hash, { title: 'Copy transaction hash' })}${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener" class="act-link" title="Open in the block explorer">↗</a>` : ''}</span>` : ''}
+      </div>`;
+  }).join('')}${current.keyring.unlocked ? '' : ''}</div>`;
+}
+
 // --- unlocked wallet -----------------------------------------------------
 
 function tokensTab(current: UiState): string {
@@ -359,19 +548,22 @@ function tokensTab(current: UiState): string {
     return `
       <div class="asset-row">
         ${tokenIcon(token)}
-        <span class="asset-meta"><span class="asset-sym">${escapeHtml(token.symbol)}</span><span class="address">${escapeHtml(shortAddress(token.address))}</span></span>
+        <span class="asset-meta"><span class="asset-sym">${escapeHtml(token.symbol)}</span>${copyChip(token.address, { title: 'Copy contract address' })}</span>
         <span class="asset-bal">${balance?.formatted !== undefined ? `${fmtBalance(balance.formatted)}` : `<span class="dim">${escapeHtml(balance?.error ? 'no balance' : '—')}</span>`}</span>
+        <button class="small secondary" data-send-token="${escapeHtml(token.address)}">Send</button>
         <button class="icon-btn danger" data-remove-token="${escapeHtml(token.id)}" title="Remove">×</button>
       </div>`;
   }).join('') : '<p class="muted">No tokens watched on this network yet.</p>';
+  // The catalog row is a div, not a button: it now carries its own copy chip, and a button
+  // inside a button is invalid HTML (and swallows the inner click).
   const catalogHtml = suggestions.length ? `
     <h2>Common tokens</h2>
     <div class="asset-list">${suggestions.map((token) => `
-      <button class="asset-row add" data-add-token="${escapeHtml(token.key)}">
+      <div class="asset-row">
         ${tokenIcon(token)}
-        <span class="asset-meta"><span class="asset-sym">${escapeHtml(token.symbol)}</span><span class="address">${escapeHtml(token.name)}</span></span>
-        <span class="add">＋</span>
-      </button>`).join('')}</div>` : '';
+        <span class="asset-meta"><span class="asset-sym">${escapeHtml(token.symbol)} <span class="asset-name dim">${escapeHtml(token.name)}</span></span>${copyChip(token.address, { title: 'Copy contract address' })}</span>
+        <button class="small secondary asset-add" data-add-token="${escapeHtml(token.key)}">＋ Add</button>
+      </div>`).join('')}</div>` : '';
   return `
     <h2>Tokens</h2>
     <div class="asset-list">${watchedHtml}</div>
@@ -386,6 +578,131 @@ function tokensTab(current: UiState): string {
       <button>Add token</button>
     </form>
     <p class="muted dim">Metadata and balances are read from the active RPC, so any token on any chain you configure works.</p>`;
+}
+
+// --- nfts tab ------------------------------------------------------------
+
+/**
+ * A generated tile for a token with no renderable art. Deterministic from the collection
+ * and token ID, so the same item always looks the same - it is a placeholder, not a claim
+ * about what the art is.
+ */
+function nftPlaceholder(item: NftItem): string {
+  const seed = [...item.id].reduce((acc, char) => (acc * 33 + char.charCodeAt(0)) >>> 0, 5381);
+  const hue = seed % 360;
+  return `<span class="nft-art placeholder" style="--h:${hue}" aria-hidden="true"><span>${escapeHtml(item.tokenId.length > 6 ? `${item.tokenId.slice(0, 5)}…` : `#${item.tokenId}`)}</span></span>`;
+}
+
+function nftArtHtml(item: NftItem): string {
+  const art = nftArt.get(item.id)?.image;
+  // Belt and braces: only ever an on-chain `data:` image reaches an <img src>. The service
+  // worker already refuses anything else; this repeats the check at the point of use.
+  if (art && /^data:image\//i.test(art)) {
+    return `<img class="nft-art" src="${escapeHtml(art)}" alt="${escapeHtml(item.metadataName ?? `${item.collectionName ?? 'Item'} #${item.tokenId}`)}" />`;
+  }
+  return nftPlaceholder(item);
+}
+
+/** Why a tile shows a placeholder. Each reason is the real one, never a stand-in. */
+function nftArtNote(item: NftItem): string {
+  if (item.art === 'remote') return '<span class="tag">art is off chain</span>';
+  if (item.art === 'none') return '<span class="tag">no art</span>';
+  if (item.art === 'unreadable') return '<span class="tag">no metadata</span>';
+  const reason = nftArt.get(item.id)?.reason;
+  if (reason === 'oversize') return '<span class="tag">art too large</span>';
+  if (reason === 'error') return '<span class="tag warn">art could not be read</span>';
+  return '';
+}
+
+function nftCardHtml(item: NftItem): string {
+  const title = item.metadataName ?? `${item.collectionName ?? item.collectionSymbol ?? 'Item'} #${item.tokenId}`;
+  const httpLink = item.uri && /^https?:\/\//i.test(item.uri) ? item.uri : undefined;
+  return `
+    <div class="nft-card">
+      ${nftArtHtml(item)}
+      <div class="nft-body">
+        <span class="nft-title">${escapeHtml(title)}</span>
+        <span class="address">${escapeHtml(item.collectionName ?? shortAddress(item.collection))} · #${escapeHtml(item.tokenId)}</span>
+        <span class="nft-tags">
+          <span class="tag">${item.standard === 'erc1155' ? 'ERC-1155' : 'ERC-721'}</span>
+          ${item.standard === 'erc1155' ? `<span class="tag">× ${escapeHtml(item.balance)}</span>` : ''}
+          ${item.manual ? '<span class="tag">added</span>' : ''}
+          ${nftArtNote(item)}
+        </span>
+        ${copyChip(item.collection, { title: 'Copy collection address' })}
+        ${item.uri ? `<span class="nft-uri">${copyChip(item.uri, { display: item.uri, title: 'Copy token URI' })}${httpLink ? `<a href="${escapeHtml(httpLink)}" target="_blank" rel="noreferrer noopener" class="act-link" title="Open the metadata URI in a browser tab">↗</a>` : ''}</span>` : ''}
+        <span class="nft-actions">
+          <button class="small secondary" data-send-nft="${escapeHtml(item.id)}">Send</button>
+          <button class="icon-btn" data-refresh-nft="${escapeHtml(item.id)}" title="Re-read ownership from chain" aria-label="Re-read ownership from chain">↻</button>
+          <button class="icon-btn danger" data-remove-nft="${escapeHtml(item.id)}" title="Remove from the list" aria-label="Remove from the list">×</button>
+        </span>
+      </div>
+    </div>`;
+}
+
+function nftsTab(current: UiState): string {
+  const info = nfts;
+  const record = info?.record ?? null;
+  const scanning = Boolean(info?.scanning) || record?.status === 'scanning';
+  const items = record?.items ?? [];
+  const collections = new Set(items.map((item) => item.collection.toLowerCase())).size;
+
+  const controls = `
+    <div class="apr-controls">
+      <label class="apr-range">Blocks to scan
+        <select id="nft-range" ${scanning ? 'disabled' : ''}>
+          ${APPROVAL_RANGES.map((option) => `<option value="${option.value}" ${nftRange === option.value ? 'selected' : ''}>${escapeHtml(option.label)}</option>`).join('')}
+        </select>
+      </label>
+      ${scanning
+        ? '<button class="small secondary" id="nft-cancel">Cancel scan</button>'
+        : `<button class="small" id="nft-scan">${record ? 'Rescan' : 'Find my NFTs'}</button>`}
+    </div>`;
+
+  if (!info) return `<h2>NFTs</h2><p class="muted">${nftsLoading ? 'Reading NFTs…' : 'NFTs are unavailable - see the message above.'}</p>`;
+
+  const summary = record && (record.totalBlocks > 0 || items.length) ? `
+    <div class="apr-summary">
+      ${record.totalBlocks > 0 ? `<span class="pill mono">blocks ${num(record.fromBlock)}–${num(record.toBlock)}</span>` : ''}
+      <span class="pill">${num(items.length)} item${items.length === 1 ? '' : 's'}</span>
+      ${collections ? `<span class="pill">${num(collections)} collection${collections === 1 ? '' : 's'}</span>` : ''}
+      ${record.forkBlock ? `<span class="pill mono">fork @ ${num(record.forkBlock)}</span>` : ''}
+    </div>` : '';
+
+  const statusLine = !record ? ''
+    : record.status === 'error' ? `<div class="error">Scan failed: ${escapeHtml(record.error ?? 'unknown error')}</div>`
+      : record.status === 'interrupted' ? `<div class="error">The scan stopped when the service worker was evicted at block ${num(record.cursor)}. Rescan to finish it.</div>`
+        : record.status === 'cancelled' ? '<p class="muted dim">Scan cancelled - results below are partial.</p>'
+          : '';
+
+  const body = !record
+    ? '<p class="muted">Nothing scanned yet on this network. A scan sweeps <span class="address">eth_getLogs</span> on your configured RPC for NFT transfers into this account, then re-reads <span class="address">ownerOf</span> / <span class="address">balanceOf</span> so only what you still hold is listed.</p>'
+    : scanning
+      ? scanProgressHtml(record)
+      : items.length
+        ? `<div class="nft-grid">${items.map(nftCardHtml).join('')}</div>`
+        : `<p class="muted">No NFTs found${record.totalBlocks > 0 ? ` in blocks ${num(record.fromBlock)}–${num(record.toBlock)}` : ''}. Widen the range, or add a collection by address below.</p>`;
+
+  const budgetNote = [
+    items.length > 60 ? 'Metadata was read for the first 60 items; the rest list by collection and token ID.' : '',
+    record?.dropped ? `${num(record.dropped)} further held item${record.dropped === 1 ? '' : 's'} are not listed - one scan keeps at most 400, to stay inside the extension's storage quota.` : '',
+  ].filter(Boolean).map((line) => `<p class="muted dim">${escapeHtml(line)}</p>`).join('');
+
+  return `
+    <h2>NFTs</h2>
+    ${controls}
+    ${summary}
+    ${statusLine}
+    ${body}
+    ${budgetNote}
+    <h2>Add by contract address</h2>
+    <form id="nft-form" class="stack card">
+      <input name="address" required pattern="0x[0-9a-fA-F]{40}" placeholder="Collection contract address" />
+      <input name="tokenId" inputmode="numeric" placeholder="Token ID (required for ERC-1155)" />
+      <button>Add NFT</button>
+    </form>
+    <p class="muted dim">Ownership is confirmed on chain before anything is added. Without a token ID this tries <span class="address">tokenOfOwnerByIndex</span>, which most collections do not implement.</p>
+    <p class="muted dim">Discovery reads only your configured RPC (<span class="address">${escapeHtml(current.activeNetwork.rpcUrl)}</span>) - no NFT indexer, no metadata service. <b>Artwork is shown only when it is stored on chain</b> as a <span class="address">data:</span> URI. An image hosted off chain (http, IPFS, Arweave) is never fetched and never rewritten to a public gateway: that would leak your address and IP to a third party and needs a weaker extension CSP than this wallet ships. Those items show their metadata and a copyable URI instead.</p>`;
 }
 
 function sitesTab(current: UiState): string {
@@ -408,15 +725,21 @@ const APPROVAL_RANGES: { value: string; label: string }[] = [
   { value: 'all', label: 'Whole chain (from block 0)' },
 ];
 
+function nftRangeParams(range: string): Record<string, unknown> {
+  if (range === 'auto') return {};
+  if (range === 'all') return { fromBlock: 0 };
+  return { lookback: Number(range) };
+}
+
 function approvalRangeParams(): Record<string, unknown> {
-  if (approvalRange === 'auto') return {};
-  if (approvalRange === 'all') return { fromBlock: 0 };
-  return { lookback: Number(approvalRange) };
+  return nftRangeParams(approvalRange);
 }
 
 const num = (value: number) => value.toLocaleString();
 
-function scanProgressHtml(record: ApprovalScanRecord): string {
+type ScanProgressView = Pick<ApprovalScanRecord, 'phase' | 'scannedBlocks' | 'totalBlocks' | 'chunkSize' | 'candidates' | 'confirmed'>;
+
+function scanProgressHtml(record: ScanProgressView): string {
   const blocks = record.totalBlocks > 0 ? Math.min(1, record.scannedBlocks / record.totalBlocks) : 1;
   const percent = record.phase === 'logs' ? blocks * 90
     : record.phase === 'confirm' ? 90 + (record.candidates > 0 ? (record.confirmed / record.candidates) * 8 : 8)
@@ -598,13 +921,18 @@ function walletView(current: UiState): string {
     <div class="card balance-card">
       <button class="copy-addr" id="copy-address" title="Copy address">${escapeHtml(active ? shortAddress(active.address) : '')} <span class="copy-ico">⧉</span></button>
       ${bal ? `<div class="balance">${fmtBalance(bal.formatted)}<span class="sym">${escapeHtml(current.activeNetwork.symbol)}</span></div>` : `<div class="balance rpc-down">RPC unavailable</div>`}
-      <p class="muted">Live from <span class="address">${escapeHtml(current.activeNetwork.rpcUrl)}</span> · every cheat RPC (anvil_*, hardhat_*, tenderly_*) is forwarded verbatim.</p>
+      <div class="balance-actions"><button class="small" id="open-send">Send</button></div>
     </div>
-    <nav class="tabs three">
-      ${([['tokens', 'Tokens'], ['sites', 'Sites'], ['approvals', 'Approvals']] as const)
+    ${sendActivityHtml(current)}
+    <nav class="tabs">
+      ${([['tokens', 'Tokens'], ['nfts', 'NFTs'], ['sites', 'Sites'], ['approvals', 'Approvals']] as const)
         .map(([name, label]) => `<button data-tab="${name}" class="${tab === name ? 'active' : ''}">${label}</button>`).join('')}
     </nav>
-    <div class="tab-body">${tab === 'tokens' ? tokensTab(current) : tab === 'sites' ? sitesTab(current) : approvalsTab(current)}</div>`;
+    <div class="tab-body">${
+      tab === 'tokens' ? tokensTab(current)
+        : tab === 'nfts' ? nftsTab(current)
+          : tab === 'sites' ? sitesTab(current)
+            : approvalsTab(current)}</div>`;
 }
 
 // --- render + bind -------------------------------------------------------
@@ -615,6 +943,7 @@ function viewBody(current: UiState): string {
   if ((view === 'reveal-seed' || view === 'reveal-key') && reveal) return revealView(current);
   if (!current.keyring.exists) return welcomeView();
   if (!current.keyring.unlocked) return lockedView(current);
+  if (view === 'send' && send) return sendView(current);
   if (menu === 'account') return accountMenuView(current);
   if (menu === 'network') return networkMenuView(current);
   return walletView(current);
@@ -633,7 +962,7 @@ function render() {
   }
   app.innerHTML = `<div class="app-enter">${body}</div>`;
   bind();
-  onClick('#render-recover', () => { view = 'main'; menu = 'none'; tab = 'tokens'; approvalConfirm = null; approvalEdit = null; feedback = ''; void refresh(); });
+  onClick('#render-recover', () => { view = 'main'; menu = 'none'; tab = 'tokens'; approvalConfirm = null; approvalEdit = null; send = null; feedback = ''; void refresh(); });
 }
 
 function onSubmit(selector: string, handler: (values: Record<string, string>, form: HTMLFormElement) => Promise<void> | void) {
@@ -661,6 +990,28 @@ async function copy(text: string, message = 'Copied to clipboard.') {
   try { await navigator.clipboard.writeText(text); setFeedback(message); render(); } catch { setFeedback('Copy failed - select and copy manually.', true); render(); }
 }
 
+// Inline copy chips confirm on the chip itself and clear themselves shortly after.
+async function copyValue(value: string) {
+  if (copiedTimer !== null) clearTimeout(copiedTimer);
+  copiedTimer = null;
+  try {
+    await navigator.clipboard.writeText(value);
+  } catch {
+    setFeedback('Copy failed - select and copy manually.', true);
+    render();
+    return;
+  }
+  copiedValue = value;
+  render();
+  copiedTimer = setTimeout(() => { copiedValue = null; copiedTimer = null; render(); }, 1500);
+}
+
+function bindCopyChips() {
+  document.querySelectorAll<HTMLElement>('[data-copy-value]').forEach((element) => element.addEventListener('click', () => {
+    void copyValue(element.dataset.copyValue ?? '');
+  }));
+}
+
 function pickQuiz(count: number): number[] {
   const indices = new Set<number>();
   while (indices.size < 3) indices.add(Math.floor(Math.random() * count));
@@ -681,6 +1032,8 @@ function bind() {
     void call('WALLET_RESET').then(() => refresh('Wallet reset. Create or import a wallet to begin.')).catch((error: Error) => { setFeedback(error.message, true); render(); });
   });
 
+  bindCopyChips();
+  bindSend();
   bindCreate();
   bindImport();
   bindReveal();
@@ -785,6 +1138,240 @@ function bindNetworkMenu() {
   onSubmit('#network-form', async (values) => { const network = await call<{ id: string }>('NETWORK_ADD', values); await call('NETWORK_SWITCH', { id: network.id }); menu = 'none'; await refresh('Network added and selected.'); });
 }
 
+// --- send: compose, quote, submit, track ---------------------------------
+
+function stopSendPoll() {
+  if (sendPoll !== null) {
+    clearTimeout(sendPoll);
+    sendPoll = null;
+  }
+}
+
+function openSend(form: Partial<SendForm> & { kind: SendAssetKind }) {
+  send = { to: '', amount: '', step: 'form', quote: null, busy: false, error: '', ...form };
+  view = 'send';
+  feedback = '';
+  render();
+}
+
+/** Read the composer's inputs back into state, so a re-render never discards them. */
+function captureSendForm() {
+  if (!send) return;
+  const root = document.querySelector<HTMLFormElement>('#send-form');
+  if (!root) return;
+  const values = Object.fromEntries(new FormData(root)) as Record<string, string>;
+  send.to = values.to ?? send.to;
+  send.amount = values.amount ?? send.amount;
+}
+
+function sendParams(form: SendForm): Record<string, unknown> {
+  return {
+    kind: form.kind,
+    to: form.to,
+    amount: form.amount,
+    ...(form.asset ? { asset: form.asset } : {}),
+    ...(form.tokenId === undefined ? {} : { tokenId: form.tokenId }),
+  };
+}
+
+async function quoteSend(params: Record<string, unknown>): Promise<SendQuote | null> {
+  if (!send) return null;
+  send.busy = true;
+  send.error = '';
+  render();
+  try {
+    const quote = await call<SendQuote>('SEND_QUOTE', params);
+    send.busy = false;
+    send.quote = quote;
+    return quote;
+  } catch (error) {
+    send.busy = false;
+    send.quote = null;
+    send.error = error instanceof Error ? error.message : String(error);
+    render();
+    return null;
+  }
+}
+
+/**
+ * Poll the worker's send records. A record that settles while we were watching means the
+ * chain state moved, so balances are re-read; without that the balance card would keep
+ * showing the pre-send figure until something else refreshed it.
+ */
+async function loadSends(): Promise<void> {
+  stopSendPoll();
+  if (view !== 'main' || menu !== 'none' || !state?.keyring.unlocked) return;
+  let settled = false;
+  try {
+    const next = await call<SendState>('SEND_STATE');
+    const before = new Map((sends?.records ?? []).map((record) => [record.id, record.status]));
+    settled = next.records.some((record) => {
+      const previous = before.get(record.id);
+      return previous !== undefined && previous !== record.status && (record.status === 'confirmed' || record.status === 'failed');
+    });
+    sends = next;
+  } catch {
+    return; // the strip is additive; a failure here must not take the wallet view down
+  }
+  if (settled) {
+    await refresh();
+    return;
+  }
+  render();
+  if (sends?.busy) sendPoll = setTimeout(() => void loadSends(), 1200);
+}
+
+function bindSend() {
+  if (view !== 'send' || !send) return;
+  const form = send;
+  onClick('#send-close', () => { send = null; view = 'main'; feedback = ''; void refresh(); });
+  onClick('#send-back', () => { form.step = 'form'; form.error = ''; render(); });
+
+  const asset = document.querySelector<HTMLSelectElement>('#send-asset');
+  asset?.addEventListener('change', () => {
+    captureSendForm();
+    const [kind, address] = asset.value.split(':');
+    form.kind = kind === 'erc20' ? 'erc20' : 'native';
+    form.asset = kind === 'erc20' ? address as Hex : undefined;
+    form.quote = null;
+    form.error = '';
+    render();
+  });
+
+  onClick('#send-max', () => {
+    captureSendForm();
+    void (async () => {
+      // Max comes from the quote's own gas and fee numbers - never from the displayed
+      // balance - so the amount can never disagree with the transaction that gets built.
+      const quote = await quoteSend({ ...sendParams(form), amount: '' });
+      if (!quote) return;
+      form.amount = quote.spendable;
+      render();
+    })();
+  });
+
+  onSubmit('#send-form', async (values) => {
+    form.to = values.to ?? '';
+    form.amount = values.amount ?? form.amount;
+    const quote = await quoteSend(sendParams(form));
+    if (!quote) return;
+    form.step = 'review';
+    render();
+  });
+
+  onClick('#send-go', () => void (async () => {
+    form.busy = true;
+    render();
+    try {
+      const record = await call<SendRecord>('SEND_SUBMIT', sendParams(form));
+      send = null;
+      view = 'main';
+      sends = null; // force the next poll to treat this as the first sighting
+      if (record.status === 'failed') {
+        setFeedback(record.error ?? 'The transaction could not be broadcast.', true);
+      } else {
+        setFeedback(`Sent ${sendRecordLabel(record)}. Tracking it below until it mines.`);
+      }
+      await refresh();
+    } catch (error) {
+      form.busy = false;
+      form.error = error instanceof Error ? error.message : String(error);
+      render();
+    }
+  })());
+}
+
+// --- nfts: load, poll, art, act ------------------------------------------
+
+function stopNftPoll() {
+  if (nftPoll !== null) {
+    clearTimeout(nftPoll);
+    nftPoll = null;
+  }
+}
+
+async function loadNfts(): Promise<void> {
+  stopNftPoll();
+  if (view !== 'main' || menu !== 'none' || tab !== 'nfts') return;
+  nftsLoading = true;
+  try {
+    nfts = await call<NftsState>('NFTS_STATE');
+  } catch (error) {
+    setFeedback(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    nftsLoading = false;
+  }
+  render();
+  void loadNftArt();
+  if (nfts?.scanning) nftPoll = setTimeout(() => void loadNfts(), 800);
+}
+
+/**
+ * Fetch the on-chain art for items that have some, a few at a time, then re-render once.
+ * Each hit is one `eth_call` against the configured RPC - nothing else is contacted.
+ */
+async function loadNftArt(): Promise<void> {
+  if (nftArtInFlight) return;
+  const pending = (nfts?.record?.items ?? []).filter((item) => item.art === 'data' && !nftArt.has(item.id)).slice(0, 12);
+  if (!pending.length) return;
+  nftArtInFlight = true;
+  try {
+    for (const item of pending) {
+      try {
+        const result = await call<{ image?: string; oversize?: boolean }>('NFTS_ART', { collection: item.collection, tokenId: item.tokenId, standard: item.standard });
+        nftArt.set(item.id, result.image
+          ? { image: result.image }
+          : { reason: result.oversize ? 'oversize' : 'empty' });
+      } catch {
+        nftArt.set(item.id, { reason: 'error' });
+      }
+    }
+  } finally {
+    nftArtInFlight = false;
+  }
+  if (tab === 'nfts' && view === 'main' && menu === 'none') render();
+  void loadNftArt(); // keep going if there are more than one batch
+}
+
+async function startNftScanRun(): Promise<void> {
+  setFeedback('');
+  try {
+    await call('NFTS_SCAN', nftRangeParams(nftRange));
+  } catch (error) {
+    setFeedback(error instanceof Error ? error.message : String(error), true);
+  }
+  await loadNfts();
+}
+
+function bindNfts() {
+  if (tab !== 'nfts') return;
+  const range = document.querySelector<HTMLSelectElement>('#nft-range');
+  range?.addEventListener('change', () => { nftRange = range.value; render(); });
+  onClick('#nft-scan', () => void startNftScanRun());
+  onClick('#nft-cancel', () => void call('NFTS_CANCEL').then(() => loadNfts()).catch((error: Error) => { setFeedback(error.message, true); render(); }));
+  onData('[data-refresh-nft]', async (id) => { await call('NFTS_REFRESH', { id }); await loadNfts(); return false; });
+  onData('[data-remove-nft]', async (id) => { await call('NFTS_REMOVE', { id }); await loadNfts(); return false; });
+  onData('[data-send-nft]', (id) => {
+    const item = nfts?.record?.items.find((entry) => entry.id === id);
+    if (!item) return false;
+    openSend({
+      kind: item.standard === 'erc1155' ? 'erc1155' : 'erc721',
+      asset: item.collection,
+      tokenId: item.tokenId,
+      assetLabel: item.collectionName ?? item.collectionSymbol ?? shortAddress(item.collection),
+      heldBalance: item.balance,
+      amount: item.standard === 'erc1155' ? '1' : '',
+    });
+    return false;
+  });
+  onSubmit('#nft-form', async (values, form) => {
+    await call('NFTS_ADD', { address: values.address, tokenId: values.tokenId });
+    form.reset();
+    setFeedback('Added - ownership confirmed on chain.');
+    await loadNfts();
+  });
+}
+
 // --- approvals: load, poll, act ------------------------------------------
 
 function stopApprovalPoll() {
@@ -884,16 +1471,22 @@ function bindWallet() {
     tab = button.dataset.tab as typeof tab;
     feedback = '';
     stopApprovalPoll();
+    stopNftPoll();
     // Mark loading before the first frame so the tab never flashes an "unavailable" state
-    // while the initial APPROVALS_STATE round-trip is still in flight.
+    // while the initial state round-trip is still in flight.
     if (tab === 'approvals' && !approvals) approvalsLoading = true;
+    if (tab === 'nfts' && !nfts) nftsLoading = true;
     render();
     if (tab === 'approvals') void loadApprovals();
+    if (tab === 'nfts') void loadNfts();
   }));
   bindApprovals();
+  bindNfts();
   onClick('#open-accounts', () => { menu = 'account'; feedback = ''; render(); });
   onClick('#open-networks', () => { menu = 'network'; feedback = ''; render(); });
   onClick('#copy-address', () => state?.keyring.address && void copy(state.keyring.address, 'Address copied.'));
+  onClick('#open-send', () => openSend({ kind: 'native' }));
+  onData('[data-send-token]', (address) => { openSend({ kind: 'erc20', asset: address as Hex }); return false; });
   onData('[data-remove-token]', (id) => call('TOKEN_REMOVE', { id }));
   onData('[data-revoke]', (origin) => call('PERMISSION_REVOKE', { origin }));
   onData('[data-add-token]', async (key) => {

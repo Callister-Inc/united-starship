@@ -50,6 +50,7 @@ The extension itself sends nothing to any developer-controlled server.
 - No analytics, telemetry, or usage tracking.
 - No price, portfolio, token-list, phishing, scam-scoring, or transaction-simulation service.
 - No hosted wallet API and no external detection service.
+- No fetching of remote images or NFT metadata. NFT artwork is rendered only when it is stored on chain (a `data:` URI read through your own RPC); an image hosted off chain is never requested and never rewritten to a public gateway, so no third-party host learns your address or IP.
 - No sale of data, and no sharing of data with third parties.
 - No collection or transmission of personal or financial information of any kind.
 

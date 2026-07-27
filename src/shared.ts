@@ -37,6 +37,31 @@ export interface AccountMeta {
   name: string;
 }
 
+/**
+ * What a dapp's `eth_sendTransaction` actually resolves to, stamped onto the approval when it
+ * is queued so the review screen can show real numbers rather than a raw JSON blob. The fee
+ * is best effort: a node that refuses to estimate must not stop the user seeing the request,
+ * so the failure is reported as `feeError` instead of throwing.
+ */
+export interface TransactionPreview {
+  from: Hex;
+  to?: Hex;
+  value: Hex;
+  data: Hex;
+  nativeSymbol: string;
+  gas?: Hex;
+  maxFeePerGas?: Hex;
+  maxPriorityFeePerGas?: Hex;
+  gasPrice?: Hex;
+  feeWei?: Hex;
+  nonce?: number;
+  feeError?: string;
+  /** Whether `to` has code on this chain right now (a plain account cannot run calldata). */
+  toIsContract?: boolean;
+  /** Token metadata for `to`, only when it is identified rather than guessed. */
+  asset?: { symbol?: string; name?: string; decimals?: number };
+}
+
 export interface PendingApproval {
   id: string;
   kind: 'connect' | 'transaction' | 'message' | 'typedData' | 'network' | 'token';
@@ -44,6 +69,8 @@ export interface PendingApproval {
   title: string;
   payload: unknown;
   createdAt: number;
+  /** Present for `kind: 'transaction'`. */
+  preview?: TransactionPreview;
   // The network this request will be signed against, stamped when the approval is queued.
   // The wallet applies no network checks of its own, so the approval screen shows the chain
   // ID and RPC URL verbatim: that is what the user is being asked to verify.
@@ -68,6 +95,9 @@ export const STORAGE_KEYS = {
   activeAccountId: 'activeAccountId',
   pending: 'pendingApprovals',
   approvals: 'approvalScans',
+  sends: 'sendTxs',
+  nfts: 'nftScans',
+  nftWatch: 'nftWatch',
 } as const;
 
 export function normalizeChainId(value: unknown): Hex {
