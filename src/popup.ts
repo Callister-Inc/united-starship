@@ -2,6 +2,7 @@ import type { AccountMeta, NetworkConfig, SitePermission, TokenConfig } from './
 import { shortAddress } from './shared';
 import { NETWORK_CATALOG, TOKEN_CATALOG, catalogTokensForChain, type CatalogNetwork } from './catalog';
 import { AUTO_LOCK_CHOICES, type WalletSettings } from './shared';
+import { assessChainClaim, defaultPayloadKind, qrMatrix, qrSvg, receivePayload, type QrPayloadKind } from './receive';
 import { formatAllowance, formatExpiry, kindLabel, revokeCall, type ApprovalRow, type ApprovalScanRecord, type ApprovalTxState } from './approvals';
 import { explorerTxUrl, formatFee, formatGasPrice, sendRecordLabel, type SendAssetKind, type SendQuote, type SendRecord } from './send';
 import { describeScanFailure, isShortHistoryChain, type NftItem, type NftScanRecord } from './nfts';
@@ -64,7 +65,7 @@ type SendForm = {
 };
 
 // view routing
-let view: 'main' | 'create' | 'import' | 'reveal-seed' | 'reveal-key' | 'send' = 'main';
+let view: 'main' | 'create' | 'import' | 'reveal-seed' | 'reveal-key' | 'send' | 'receive' = 'main';
 let tab: 'tokens' | 'nfts' | 'activity' | 'sites' | 'approvals' = 'tokens';
 let menu: 'none' | 'account' | 'network' = 'none';
 let feedback = '';
@@ -81,6 +82,11 @@ let approvalRange = 'auto';
 let approvalConfirm: { ids: string[]; kind: 'revoke' } | null = null;
 let approvalEdit: string | null = null; // row id whose inline "set an exact allowance" form is open
 let approvalPoll: ReturnType<typeof setTimeout> | null = null;
+
+// receive view: the chain-claim probe result and which payload the QR carries
+type ReceiveContext = { address: Hex; network: NetworkConfig; forkBlock?: number };
+let receive2: ReceiveContext | null = null;
+let receiveKind: QrPayloadKind | null = null;
 
 // security settings, loaded alongside the wallet state
 let settings: WalletSettings | null = null;
@@ -506,6 +512,63 @@ function networkMenuView(current: UiState): string {
       <button>Add and switch</button>
     </form>
     <p class="muted dim">No network allowlist. Any chain ID, any HTTP(S) RPC host - local, forked or live - passed through verbatim.</p>`;
+}
+
+// --- receive ---------------------------------------------------------------
+
+function receiveView(current: UiState): string {
+  const context = receive2;
+  if (!context) {
+    return `<div class="menu-head"><button class="icon-btn" id="receive-close" aria-label="Back">‹</button><strong>Receive</strong></div>
+      <p class="muted">Reading the network…</p>`;
+  }
+  const claim = assessChainClaim(context.network, context.forkBlock);
+  const kind = receiveKind ?? defaultPayloadKind(claim);
+  const payload = receivePayload(kind, context.address, context.network.chainId);
+  const decimalChainId = BigInt(context.network.chainId).toString(10);
+
+  return `
+    <div class="menu-head"><button class="icon-btn" id="receive-close" aria-label="Back">‹</button><strong>Receive</strong></div>
+    ${feedbackHtml()}
+    <div class="card recv-card">
+      <div class="recv-qr">${qrSvg(qrMatrix(payload))}</div>
+      <p class="recv-kind">${kind === 'eip681'
+        ? `This code carries <b>address + chain ${escapeHtml(decimalChainId)}</b> (EIP-681)`
+        : 'This code carries the <b>address only</b> - no chain'}</p>
+      <div class="recv-toggle">
+        <button class="small ${kind === 'eip681' ? '' : 'secondary'}" data-qr-kind="eip681" aria-pressed="${kind === 'eip681'}">Address + chain</button>
+        <button class="small ${kind === 'address' ? '' : 'secondary'}" data-qr-kind="address" aria-pressed="${kind === 'address'}">Address only</button>
+      </div>
+      <p class="muted dim recv-hint">${kind === 'eip681'
+        ? 'Most mobile wallets read the chain from this. Switch to address-only for a scanner that understands nothing but an address.'
+        : 'Any scanner can read this, but it says nothing about which chain to send on.'}</p>
+    </div>
+
+    <h2>Sending to this address on</h2>
+    <div class="req-net">
+      <div class="row"><strong>${escapeHtml(context.network.name)}</strong><span class="spacer"></span><span class="pill mono">chain ${escapeHtml(context.network.chainId)}</span></div>
+      <div class="mono req-rpc">${escapeHtml(context.network.rpcUrl)}</div>
+    </div>
+
+    ${claim.diverges ? `
+      <div class="send-warn recv-warn">
+        <b>This endpoint is not ${escapeHtml(claim.canonicalName ?? 'that public chain')}, but it reports chain ${escapeHtml(decimalChainId)}.</b>
+        ${context.forkBlock !== undefined
+          ? `The node says it is a fork, from block ${num(context.forkBlock)}.`
+          : 'It is a local endpoint, which a public chain\'s RPC is not.'}
+        A wallet scanning an EIP-681 code would read chain ${escapeHtml(decimalChainId)} as ${escapeHtml(claim.canonicalName ?? 'the public chain')} and could send <b>real funds there</b> instead of here.
+        The address-only code is selected for that reason - tell the sender which chain to use.
+      </div>` : ''}
+
+    <h2>Address</h2>
+    <div class="card recv-addr">
+      <p class="address recv-full">${escapeHtml(context.address)}</p>
+      <div class="row">
+        <button class="small" id="receive-copy">Copy address</button>
+        ${kind === 'eip681' ? `<button class="small secondary" id="receive-copy-uri">Copy payment URI</button>` : ''}
+      </div>
+    </div>
+    <p class="muted dim">The code is generated in the extension - no QR service is contacted, and this address is not sent anywhere.</p>`;
 }
 
 // --- send ----------------------------------------------------------------
@@ -1073,6 +1136,7 @@ function walletView(current: UiState): string {
       ${bal ? `<div class="balance">${fmtBalance(bal.formatted)}<span class="sym">${escapeHtml(current.activeNetwork.symbol)}</span></div>` : `<div class="balance rpc-down">RPC unavailable</div>`}
       <div class="balance-actions">
         <button class="small" id="open-send">Send</button>
+        <button class="small secondary" id="open-receive">Receive</button>
         <button class="icon-btn${refreshing ? ' busy' : ''}" id="refresh-balances" title="Re-read balances from ${escapeHtml(current.activeNetwork.rpcUrl)}" aria-label="Refresh balances" ${refreshing ? 'disabled' : ''}>↻</button>
       </div>
       <p class="muted dim bal-src">${refreshing ? 'Reading from' : 'Balances from'} ${copyChip(current.activeNetwork.rpcUrl, { display: current.activeNetwork.rpcUrl, title: 'Copy the endpoint these numbers were read from' })}<span class="dim">chain ${escapeHtml(current.activeNetwork.chainId)}</span></p>
@@ -1103,6 +1167,7 @@ function viewBody(current: UiState): string {
   if (!current.keyring.exists) return welcomeView();
   if (!current.keyring.unlocked) return lockedView(current);
   if (view === 'send' && send) return sendView(current);
+  if (view === 'receive') return receiveView(current);
   if (menu === 'account') return accountMenuView(current);
   if (menu === 'network') return networkMenuView(current);
   return walletView(current);
@@ -1121,7 +1186,7 @@ function render() {
   }
   app.innerHTML = `<div class="app-enter">${body}</div>`;
   bind();
-  onClick('#render-recover', () => { view = 'main'; menu = 'none'; tab = 'tokens'; approvalConfirm = null; approvalEdit = null; send = null; feedback = ''; void refresh(); });
+  onClick('#render-recover', () => { view = 'main'; menu = 'none'; tab = 'tokens'; approvalConfirm = null; approvalEdit = null; send = null; receive2 = null; feedback = ''; void refresh(); });
 }
 
 function onSubmit(selector: string, handler: (values: Record<string, string>, form: HTMLFormElement) => Promise<void> | void) {
@@ -1200,6 +1265,7 @@ function bind() {
   });
 
   bindCopyChips();
+  bindReceive();
   bindSend();
   bindCreate();
   bindImport();
@@ -1393,6 +1459,29 @@ function refreshSummary(summary: ChainRefresh | null): string {
     ? ` ${num(summary.txsNotFound)} transaction${summary.txsNotFound === 1 ? ' is' : 's are'} unknown to this endpoint.`
     : '';
   return `Re-read ${parts.join(', ')} from the active RPC.${tail}`;
+}
+
+async function openReceive(): Promise<void> {
+  view = 'receive';
+  receive2 = null;
+  receiveKind = null;
+  feedback = '';
+  render();
+  try {
+    receive2 = await call<ReceiveContext>('RECEIVE_CONTEXT');
+  } catch (error) {
+    setFeedback(error instanceof Error ? error.message : String(error), true);
+  }
+  render();
+}
+
+function bindReceive() {
+  if (view !== 'receive') return;
+  onClick('#receive-close', () => { view = 'main'; receive2 = null; feedback = ''; void refresh(); });
+  onData('[data-qr-kind]', (kind) => { receiveKind = kind as QrPayloadKind; feedback = ''; render(); return false; });
+  onClick('#receive-copy', () => receive2 && void copy(receive2.address, 'Address copied.'));
+  onClick('#receive-copy-uri', () => receive2 && void copy(
+    receivePayload('eip681', receive2.address, receive2.network.chainId), 'Payment URI copied.'));
 }
 
 // --- send: compose, quote, submit, track ---------------------------------
@@ -1745,6 +1834,7 @@ function bindWallet() {
   onClick('#copy-address', () => state?.keyring.address && void copy(state.keyring.address, 'Address copied.'));
   onClick('#open-send', () => openSend({ kind: 'native' }));
   onClick('#refresh-balances', () => void refreshBalances());
+  onClick('#open-receive', () => void openReceive());
   onData('[data-send-token]', (address) => { openSend({ kind: 'erc20', asset: address as Hex }); return false; });
   onData('[data-remove-token]', (id) => call('TOKEN_REMOVE', { id }));
   onData('[data-revoke]', (origin) => call('PERMISSION_REVOKE', { origin }));
