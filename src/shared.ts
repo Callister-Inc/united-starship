@@ -1,13 +1,23 @@
 export type Hex = `0x${string}`;
 
+/**
+ * A network as everything downstream uses it: one *resolved* endpoint plus the full list the
+ * user configured. See `src/networks.ts` for how a stored entry resolves into this - the
+ * bundled catalog entry stays the default, and user edits are recorded separately.
+ */
 export interface NetworkConfig {
   id: string;
   name: string;
   chainId: Hex;
+  /** The endpoint currently selected for this network. */
   rpcUrl: string;
+  /** Every endpoint configured for it, in order; `rpcUrl` is one of these. */
+  rpcUrls?: string[];
   symbol: string;
   explorer?: string;
   logo?: string; // bundled logo filename under logos/networks/ (CSP-safe, no remote images)
+  /** Set when this network came from the bundled catalog, which is then its reset target. */
+  catalogKey?: string;
 }
 
 export interface TokenConfig {
@@ -138,7 +148,22 @@ export async function rpcRequest<T = unknown>(network: NetworkConfig, method: st
     body: JSON.stringify({ jsonrpc: '2.0', id: crypto.randomUUID(), method, params }),
     signal: AbortSignal.timeout(30_000),
   });
-  if (!response.ok) throw new ProviderRpcError(-32000, `RPC HTTP ${response.status}: ${response.statusText}`);
+  if (!response.ok) {
+    // A non-OK response usually still carries a JSON-RPC error explaining *why* - public
+    // endpoints refuse archive queries this way. Throwing on the status alone discards the
+    // only useful part ("Archive requests require a personal token") and leaves the user
+    // staring at a bare 403.
+    const detail = await response.text().catch(() => '');
+    let message = `RPC HTTP ${response.status}: ${response.statusText}`;
+    try {
+      const parsed = JSON.parse(detail) as { error?: { code?: number; message?: string } };
+      if (parsed?.error?.message) throw new ProviderRpcError(parsed.error.code ?? -32000, `${message} - ${parsed.error.message}`);
+    } catch (error) {
+      if (error instanceof ProviderRpcError) throw error;
+      if (detail.trim()) message = `${message} - ${detail.trim().slice(0, 200)}`;
+    }
+    throw new ProviderRpcError(-32000, message);
+  }
   const body = await response.json() as { result?: T; error?: { code?: number; message?: string; data?: unknown } };
   if (body.error) throw new ProviderRpcError(body.error.code ?? -32000, body.error.message ?? 'RPC request failed', body.error.data);
   return body.result as T;

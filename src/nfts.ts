@@ -195,6 +195,63 @@ export function decodeTransferLog(log: RawLog, owner: Hex): NftCandidate[] {
   return [];
 }
 
+/**
+ * What a failed sweep actually means, and what the user can do about it. Classifying this
+ * matters because the commonest failure on a live L1 is not a bug: the endpoint simply
+ * refuses historical `eth_getLogs` without an archive plan, and the remedy is to point the
+ * network at an endpoint that allows it - which is why networks hold a list of RPCs.
+ */
+export type ScanFailureKind = 'archive' | 'rate-limit' | 'unreachable' | 'other';
+
+export interface ScanFailure {
+  kind: ScanFailureKind;
+  /** One sentence on what went wrong, in the wallet's own words. */
+  summary: string;
+  /** What to do next. */
+  hint: string;
+}
+
+export function describeScanFailure(message: string | undefined): ScanFailure {
+  const text = (message ?? '').toLowerCase();
+  if (/archive|personal token|paid plan|upgrade your plan|allnodes|not available on the free/.test(text)) {
+    return {
+      kind: 'archive',
+      summary: 'This RPC refused the historical log query: it does not serve archive requests on the plan you are using.',
+      hint: 'Discovery needs an endpoint that allows eth_getLogs over past blocks. Add one to this network (your own node, a provider key, or a fork) and select it - or add the collection by contract address below, which needs no archive access.',
+    };
+  }
+  if (/429|rate.?limit|too many requests|quota/.test(text)) {
+    return {
+      kind: 'rate-limit',
+      summary: 'This RPC rate-limited the scan.',
+      hint: 'Try a narrower block range, or add and select an endpoint with a higher limit.',
+    };
+  }
+  if (/failed to fetch|networkerror|timed? ?out|abort|econnrefused|http 5\d\d/.test(text)) {
+    return {
+      kind: 'unreachable',
+      summary: 'The RPC could not be reached, or it timed out.',
+      hint: 'Check the endpoint is up and reachable from this machine, or select another one for this network.',
+    };
+  }
+  return {
+    kind: 'other',
+    summary: 'The scan could not be completed.',
+    hint: 'Check the endpoint, narrow the block range, or add the collection by contract address below.',
+  };
+}
+
+/**
+ * Whether log-scan discovery can realistically find anything here. On a fork or a local
+ * chain the whole history is short and a sweep sees all of it; on a long-lived L1 a bounded
+ * window covers hours of a chain that is years old, so an old holding will simply not be in
+ * range however well the scan runs. Saying so is more use than an empty result.
+ */
+export function isShortHistoryChain(input: { latestBlock?: number; forkBlock?: number }): boolean {
+  if (input.forkBlock !== undefined) return true;
+  return input.latestBlock !== undefined && input.latestBlock <= 250_000;
+}
+
 // --- reads ----------------------------------------------------------------
 
 async function tryCall(rpc: RpcFn, to: Hex, data: Hex): Promise<Hex | null> {

@@ -16,7 +16,20 @@ import {
 import { probeToken, readTokenBalance } from './token';
 import { classifyProviderMethod } from './provider-router';
 import { decodeCalldata } from './decode';
-import { catalogTokensForChain } from './catalog';
+import { NETWORK_CATALOG, catalogTokensForChain } from './catalog';
+import {
+  addRpcUrl,
+  applyNetworkEdit,
+  backfillCatalogKeys,
+  isCustomised,
+  migrateStoredNetwork,
+  removeRpcUrl,
+  resetNetwork,
+  resolveNetwork,
+  selectRpcUrl,
+  storedFromCatalog,
+  type StoredNetwork,
+} from './networks';
 import {
   DEFAULT_CHUNK_SIZE,
   refreshRow,
@@ -73,11 +86,30 @@ const approvalResolvers = new Map<string, ApprovalResolution>();
 async function ensureState(): Promise<void> {
   const state = await chrome.storage.local.get([STORAGE_KEYS.networks, STORAGE_KEYS.activeNetworkId, STORAGE_KEYS.tokens, STORAGE_KEYS.permissions]);
   const patch: Record<string, unknown> = {};
-  if (!Array.isArray(state.networks) || state.networks.length === 0) patch.networks = [DEFAULT_NETWORK];
+  if (!Array.isArray(state.networks) || state.networks.length === 0) {
+    patch.networks = [{ ...DEFAULT_NETWORK, rpcUrls: [DEFAULT_NETWORK.rpcUrl], activeRpcUrl: DEFAULT_NETWORK.rpcUrl }];
+  } else {
+    // One-time upgrades: the pre-list `rpcUrl` shape, and catalog provenance for entries
+    // added by clicking a suggestion before overrides existed (so reset-to-default works).
+    const migrated = (state.networks as StoredNetwork[]).map(migrateStoredNetwork);
+    const filled = backfillCatalogKeys(migrated);
+    const before = JSON.stringify(state.networks);
+    if (filled.changed || JSON.stringify(filled.networks) !== before) patch.networks = filled.networks;
+  }
   if (typeof state.activeNetworkId !== 'string') patch.activeNetworkId = DEFAULT_NETWORK.id;
   if (!Array.isArray(state.tokens)) patch.tokens = [];
   if (!Array.isArray(state.permissions)) patch.permissions = [];
   if (Object.keys(patch).length) await chrome.storage.local.set(patch);
+}
+
+/** The stored network entries, migrated and with catalog provenance filled in. */
+async function readStoredNetworks(): Promise<StoredNetwork[]> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.networks) as { networks?: StoredNetwork[] };
+  return (stored.networks ?? []).map(migrateStoredNetwork);
+}
+
+async function writeStoredNetworks(networks: StoredNetwork[]): Promise<void> {
+  await chrome.storage.local.set({ [STORAGE_KEYS.networks]: networks });
 }
 
 async function getState() {
@@ -88,13 +120,17 @@ async function getState() {
     STORAGE_KEYS.tokens,
     STORAGE_KEYS.permissions,
   ]) as {
-    networks: NetworkConfig[];
+    networks: StoredNetwork[];
     activeNetworkId: string;
     tokens: TokenConfig[];
     permissions: SitePermission[];
   };
-  const activeNetwork = state.networks.find((network) => network.id === state.activeNetworkId) ?? state.networks[0] ?? DEFAULT_NETWORK;
-  return { ...state, activeNetwork };
+  // Stored entries carry the user's overrides; the catalog supplies whatever they left
+  // alone, and the selected endpoint becomes `rpcUrl`. Everything downstream sees a plain
+  // NetworkConfig and never has to think about provenance.
+  const networks = (state.networks ?? []).map((entry) => resolveNetwork(migrateStoredNetwork(entry)));
+  const activeNetwork = networks.find((network) => network.id === state.activeNetworkId) ?? networks[0] ?? DEFAULT_NETWORK;
+  return { ...state, networks, activeNetwork };
 }
 
 async function ensureOffscreen(): Promise<void> {
@@ -375,17 +411,44 @@ async function addNetwork(input: unknown): Promise<NetworkConfig> {
   // still a distinct network and is added (duplicate chain IDs remain allowed).
   const existing = networks.find((entry) => entry.chainId === chainId && entry.rpcUrl === rpcUrl);
   if (existing) return existing;
-  const network: NetworkConfig = {
-    id: crypto.randomUUID(),
-    name: String(value.chainName ?? value.name ?? 'Custom network'),
-    chainId,
-    rpcUrl,
-    symbol: String((value.nativeCurrency as { symbol?: unknown } | undefined)?.symbol ?? value.symbol ?? 'ETH'),
-    ...(explorer ? { explorer } : {}),
-    ...(value.logo ? { logo: String(value.logo) } : {}),
-  };
-  await chrome.storage.local.set({ [STORAGE_KEYS.networks]: [...networks, network] });
-  return network;
+  const id = crypto.randomUUID();
+  // Adding a bundled network keeps its catalog provenance, so it stays editable *and*
+  // resettable rather than becoming an anonymous copy of the shipped values.
+  const catalog = typeof value.catalogKey === 'string' ? NETWORK_CATALOG.find((entry) => entry.key === value.catalogKey) : undefined;
+  const stored: StoredNetwork = catalog
+    ? storedFromCatalog(id, catalog)
+    : {
+      id,
+      name: String(value.chainName ?? value.name ?? 'Custom network'),
+      chainId,
+      symbol: String((value.nativeCurrency as { symbol?: unknown } | undefined)?.symbol ?? value.symbol ?? 'ETH'),
+      ...(explorer ? { explorer } : {}),
+      ...(value.logo ? { logo: String(value.logo) } : {}),
+      rpcUrls: [rpcUrl],
+      activeRpcUrl: rpcUrl,
+    };
+  await writeStoredNetworks([...(await readStoredNetworks()), stored]);
+  return resolveNetwork(stored);
+}
+
+/**
+ * Mutate one stored network and persist it. Anything that changes the chain ID of the
+ * *active* network has to tell connected dapps, and any change at all to the active network
+ * changes what balances are read from - which the popup then re-reads.
+ */
+async function mutateNetwork(id: string, change: (stored: StoredNetwork) => StoredNetwork): Promise<NetworkConfig> {
+  const networks = await readStoredNetworks();
+  const index = networks.findIndex((entry) => entry.id === id);
+  if (index < 0) throw new Error('Unknown network');
+  const before = resolveNetwork(networks[index]!);
+  const updated = change(networks[index]!);
+  const after = resolveNetwork(updated);
+  const next = [...networks];
+  next[index] = updated;
+  await writeStoredNetworks(next);
+  const { activeNetworkId } = await chrome.storage.local.get(STORAGE_KEYS.activeNetworkId) as { activeNetworkId?: string };
+  if (activeNetworkId === id && before.chainId !== after.chainId) await broadcast('chainChanged', after.chainId);
+  return after;
 }
 
 async function switchNetwork(selector: string): Promise<NetworkConfig> {
@@ -1395,7 +1458,10 @@ async function getUiState() {
       catch (error) { tokenBalances[token.id] = { error: error instanceof Error ? error.message : String(error) }; }
     }));
   }
-  return { ...state, keyring: status, nativeBalance, tokenBalances, accountBalances };
+  // Which networks differ from what the wallet shipped, so the UI can offer an honest
+  // "reset to default" only where there is something to reset.
+  const customisedNetworks = (await readStoredNetworks()).filter(isCustomised).map((entry) => entry.id);
+  return { ...state, keyring: status, nativeBalance, tokenBalances, accountBalances, customisedNetworks };
 }
 
 async function activeAddress(): Promise<Hex | null> {
@@ -1506,11 +1572,18 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
       return null;
     }
     case 'NETWORK_ADD': return addNetwork(params);
+    // Every network is editable, catalog ones included. RPC entries are immutable: they are
+    // added and removed, never rewritten in place.
+    case 'NETWORK_UPDATE': return mutateNetwork(String(params.id), (stored) => applyNetworkEdit(stored, params));
+    case 'NETWORK_RESET': return mutateNetwork(String(params.id), (stored) => resetNetwork(stored));
+    case 'NETWORK_RPC_ADD': return mutateNetwork(String(params.id), (stored) => addRpcUrl(stored, String(params.rpcUrl ?? '')));
+    case 'NETWORK_RPC_REMOVE': return mutateNetwork(String(params.id), (stored) => removeRpcUrl(stored, String(params.rpcUrl ?? '')));
+    case 'NETWORK_RPC_SELECT': return mutateNetwork(String(params.id), (stored) => selectRpcUrl(stored, String(params.rpcUrl ?? '')));
     case 'NETWORK_SWITCH': return switchNetwork(String(params.id ?? params.chainId));
     case 'NETWORK_REMOVE': {
       const state = await getState();
       if (state.networks.length === 1) throw new Error('Keep at least one network');
-      const networks = state.networks.filter((entry) => entry.id !== params.id);
+      const networks = (await readStoredNetworks()).filter((entry) => entry.id !== params.id);
       const patch: Record<string, unknown> = { [STORAGE_KEYS.networks]: networks };
       if (state.activeNetworkId === params.id) patch[STORAGE_KEYS.activeNetworkId] = networks[0]?.id;
       await chrome.storage.local.set(patch);
