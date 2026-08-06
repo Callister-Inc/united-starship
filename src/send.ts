@@ -402,7 +402,14 @@ export function dappSendRecord(input: {
   request: unknown;
   now: number;
 }): SendRecord {
-  const { to, value } = parseDappTransaction(input.request);
+  const { to, value, data } = parseDappTransaction(input.request);
+  // What this actually is, decided from the transaction itself rather than from who asked:
+  // no recipient deploys code, a recipient with no calldata moves coin and nothing else, and
+  // only a recipient WITH calldata is a contract call. Calling a bare value transfer a
+  // "contract call" because a site initiated it would be describing the request, not the
+  // transaction.
+  const empty = data === undefined || data === '0x' || data === '0x0';
+  const kind: SendRecordKind = to && empty ? 'native' : 'contract';
   return {
     id: input.id,
     networkId: input.network.id,
@@ -410,7 +417,7 @@ export function dappSendRecord(input: {
     rpcUrl: input.network.rpcUrl,
     from: input.from,
     ...(to ? { to } : {}),
-    kind: 'contract',
+    kind,
     symbol: input.network.symbol,
     amount: formatUnits(value, 18),
     origin: input.origin,

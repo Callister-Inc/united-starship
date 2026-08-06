@@ -45,7 +45,7 @@ type ApprovalsState = {
 const app = document.querySelector<HTMLElement>('#app')!;
 let state: UiState | null = null;
 
-type SendState = { records: SendRecord[]; busy: boolean; explorer?: string };
+type SendState = { records: SendRecord[]; busy: boolean; explorer?: string; recordingSince?: number };
 
 /** The send composer's own state. Held here so a re-render never loses what was typed. */
 type SendForm = {
@@ -730,11 +730,18 @@ function activityRowHtml(record: SendRecord): string {
 function activityTab(current: UiState): string {
   const records = sends?.records ?? [];
   const pending = pendingSendCount();
-  const scope = `<p class="muted dim">This list is scoped to <b>${escapeHtml(current.activeNetwork.name)}</b> and this account. It is what <i>this wallet</i> signed and broadcast - transfers you started here and transactions a connected site asked for, deployments included. It is not the account's full chain history: anything sent from this address by another wallet, a script or a different browser profile was never seen by this wallet and cannot appear here, which would need an indexer this wallet deliberately does not use.</p>`;
+  // The two ways this list is legitimately incomplete, both stated rather than left to be
+  // discovered. Neither can be back-filled: the wallet keeps no chain index, so a transaction
+  // it did not write down at the time is gone from here for good.
+  const since = sends?.recordingSince;
+  const sinceLine = since
+    ? `This wallet started keeping this log on <b>${escapeHtml(new Date(since).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }))}</b>. Transactions it signed before then - including ones a connected site asked for - are <b>not listed and cannot be recovered</b>: this is the wallet's own log, and there is no chain index to rebuild it from. Look them up by hash in a block explorer.`
+    : '';
+  const scope = `<p class="muted dim">Scoped to <b>${escapeHtml(current.activeNetwork.name)}</b> and this account. It is what <i>this wallet</i> signed and broadcast - transfers you started here and transactions a connected site asked for, deployments included - and not the account's chain history: anything sent from this address by another wallet, a script or a different browser profile was never seen by this wallet and cannot appear here. ${sinceLine}</p>`;
   if (!records.length) {
     return `
       <h2>Activity</h2>
-      <p class="muted">This wallet has not signed anything from this account on ${escapeHtml(current.activeNetwork.name)}.</p>
+      <p class="muted">Nothing recorded for this account on ${escapeHtml(current.activeNetwork.name)}. That means nothing this wallet <i>logged</i> - not that nothing happened on chain.</p>
       ${scope}`;
   }
   return `

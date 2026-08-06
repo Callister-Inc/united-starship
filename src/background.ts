@@ -1159,6 +1159,23 @@ const SEND_STALE_MS = 20_000;
 let activeSend = false;                 // one send is signed at a time
 const sendWatchers = new Set<string>(); // record ids with a live receipt watcher in this worker
 
+/**
+ * When this wallet started keeping the Activity log, stamped the first time anything asks.
+ *
+ * Activity is the wallet's own record of what it signed, not a chain index - so a transaction
+ * signed before this instant is not merely missing, it is unrecoverable, and no reload,
+ * refresh or rescan will bring it back. The screen is given this instant so it can say that
+ * plainly. An install that predates the log gets today's date, which is the honest answer:
+ * the wallet does not know what it did before it started writing it down.
+ */
+async function sendsRecordingSince(): Promise<number> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.sendsSince) as { sendRecordingSince?: number };
+  if (typeof stored.sendRecordingSince === 'number') return stored.sendRecordingSince;
+  const now = Date.now();
+  await chrome.storage.local.set({ [STORAGE_KEYS.sendsSince]: now });
+  return now;
+}
+
 async function readSendRecords(): Promise<SendRecord[]> {
   const stored = await chrome.storage.local.get(STORAGE_KEYS.sends) as { sendTxs?: SendRecord[] };
   return Array.isArray(stored.sendTxs) ? stored.sendTxs : [];
@@ -1494,6 +1511,7 @@ async function sendState() {
     records,
     busy: activeSend || records.some((record) => record.status === 'signing' || record.status === 'pending'),
     explorer: state.activeNetwork.explorer,
+    recordingSince: await sendsRecordingSince(),
   };
 }
 

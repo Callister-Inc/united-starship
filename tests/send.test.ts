@@ -299,10 +299,35 @@ describe('dapp-initiated transaction records', () => {
     expect(record.contractAddress).toBeUndefined();
   });
 
+  it('calls a bare value transfer what it is, not a contract call', () => {
+    // A site initiating it does not make it a contract interaction: no calldata, no contract.
+    const plain = dappSendRecord({
+      id: 'r4', network: NETWORK, from: OWNER, origin: 'https://vet.dogtag.test',
+      request: { to: RECIPIENT, value: `0x${(3n * 10n ** 18n).toString(16)}` }, now: 4_000,
+    });
+    expect(plain.kind).toBe('native');
+    expect(sendRecordLabel(plain)).toBe('3 ROAX');
+    // An explicit empty calldata is the same transaction.
+    expect(dappSendRecord({
+      id: 'r5', network: NETWORK, from: OWNER, origin: 'https://vet.dogtag.test',
+      request: { to: RECIPIENT, data: '0x' }, now: 4_000,
+    }).kind).toBe('native');
+    // Calldata present, so it IS a call.
+    expect(dappSendRecord({
+      id: 'r6', network: NETWORK, from: OWNER, origin: 'https://vet.dogtag.test',
+      request: { to: RECIPIENT, data: '0x63478fe8' }, now: 4_000,
+    }).kind).toBe('contract');
+    // No recipient is a deployment whether or not it carries calldata.
+    expect(dappSendRecord({
+      id: 'r7', network: NETWORK, from: OWNER, origin: 'https://vet.dogtag.test',
+      request: { data: '0x60806040' }, now: 4_000,
+    }).kind).toBe('contract');
+  });
+
   it('names the native value only when the call actually moves coin', () => {
     const call = (value?: string) => dappSendRecord({
       id: 'r3', network: NETWORK, from: OWNER, origin: 'https://vet.dogtag.test',
-      request: { to: RECIPIENT, ...(value === undefined ? {} : { value }) }, now: 3_000,
+      request: { to: RECIPIENT, data: '0x63478fe8', ...(value === undefined ? {} : { value }) }, now: 3_000,
     });
     // Most calls move nothing, and "0 ROAX" reads as a transfer that failed.
     expect(sendRecordLabel(call())).toBe('Contract call');

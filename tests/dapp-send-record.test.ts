@@ -85,9 +85,24 @@ describe('Activity states what it is a record of', () => {
   });
 
   it('names its own boundary so an empty list cannot read as "nothing happened"', () => {
-    expect(popupSrc).toMatch(/This wallet has not signed anything from this account on/);
+    // Empty means "nothing logged", which is not the same claim as "nothing happened".
+    expect(popupSrc).toMatch(/not that nothing happened on chain/);
     expect(popupSrc).toMatch(/cannot appear here/);
     // Scoped to the selected network, by the wallet's network id rather than chainId.
     expect(backgroundSrc).toMatch(/record\.networkId === state\.activeNetwork\.id/);
+  });
+
+  it('says outright that transactions predating the log cannot be recovered', () => {
+    // The case a user actually hits on upgrade: a real transaction this wallet signed BEFORE
+    // it started recording. Claiming "this wallet has not signed anything" would be false.
+    expect(backgroundSrc).toMatch(/sendsRecordingSince/);
+    expect(backgroundSrc).toMatch(/recordingSince: await sendsRecordingSince\(\)/);
+    expect(popupSrc).toMatch(/not listed and cannot be recovered/);
+    expect(popupSrc).toMatch(/Look them up by hash in a block explorer/);
+  });
+
+  it('the watermark is stamped once and never moves', () => {
+    // A watermark rewritten on every read would always say "today" and tell the user nothing.
+    expect(backgroundSrc).toMatch(/if \(typeof stored\.sendRecordingSince === 'number'\) return stored\.sendRecordingSince;/);
   });
 });

@@ -1,10 +1,15 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
-// Read straight off disk: vite's `?raw` yields an empty string for a stylesheet, which would
-// make every assertion below pass vacuously against "".
-const read = (name: string) => readFileSync(fileURLToPath(new URL(`../public/${name}`, import.meta.url)), 'utf8');
+// Read through the bundler, as catalog.test.ts does - the project ships no @types/node, so
+// tests reach the filesystem this way rather than through node:fs. A plain
+// `import x from '../public/styles.css?raw'` yields an EMPTY string for a stylesheet, which
+// would make every assertion below pass vacuously; the eager glob form returns the source.
+const sources = import.meta.glob('../public/{styles.css,popup.html}', { eager: true, query: '?raw', import: 'default' }) as Record<string, string>;
+const read = (name: string): string => {
+  const source = sources[`../public/${name}`];
+  expect(source, `missing ${name}`).toBeTruthy();
+  return source as string;
+};
 const styles = read('styles.css');
 const popupHtml = read('popup.html');
 
