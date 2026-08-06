@@ -1,6 +1,6 @@
-import type { PendingApproval, TransactionPreview } from './shared';
+import type { Hex, PendingApproval, TransactionPreview } from './shared';
 import { shortAddress } from './shared';
-import { formatFee, formatGasPrice } from './send';
+import { describeSendOutcome, explorerTxUrl, formatFee, formatGasPrice, type SendOutcome, type SendRecord } from './send';
 import { decodeCalldata, viewSignedMessage, viewTypedData, type DecodedCall, type TypedField } from './decode';
 
 // The dapp-facing review screen. Its job is to let someone answer three questions before
@@ -9,10 +9,21 @@ import { decodeCalldata, viewSignedMessage, viewTypedData, type DecodedCall, typ
 // All decoding is local (see src/decode.ts): no ABI is fetched and no signature-lookup
 // service is consulted. Anything this wallet cannot decode with certainty is shown as raw
 // hex and labelled undecoded - a confident-looking wrong decode would be worse than none.
+//
+// After Confirm, a TRANSACTION keeps this window and follows itself to an outcome (see
+// `followSend`). Everything else resolves the moment it is answered and closes, as before.
 
 const app = document.querySelector<HTMLElement>('#app')!;
 const id = new URLSearchParams(location.search).get('id');
 const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]!);
+
+/**
+ * The request being reviewed, held here because `APPROVAL_DECIDE` deletes the pending record
+ * from storage - after Confirm there is nothing left to re-fetch, and the result screen still
+ * has to say who asked and which endpoint it went to.
+ */
+let request: PendingApproval | null = null;
+let poll: ReturnType<typeof setTimeout> | null = null;
 
 async function background<T>(type: string, payload: Record<string, unknown>): Promise<T> {
   const response = await chrome.runtime.sendMessage({ target: 'BACKGROUND', type, ...payload }) as { result?: T; error?: { message?: string } };
@@ -24,8 +35,21 @@ async function decide(approved: boolean) {
   if (!id) return;
   document.querySelectorAll('button').forEach((button) => { button.disabled = true; });
   try {
+    // The send is released by this call, so for a transaction the window must be handed over
+    // to the result view rather than closed - closing here is the defect, not the cleanup.
+    const follows = approved && request?.kind === 'transaction' && Boolean(request.sendId);
+    // Nothing is rendered until this RESOLVES. `resolveApproval` throws when its resolver has
+    // gone - which is precisely what an MV3 eviction produces, and a window left open while
+    // someone reads it is the ideal condition for one. Painting "Sending" first would leave
+    // that error sitting under a live in-flight screen for a transaction that was never
+    // released: the fourth state this screen exists to rule out.
     await background('APPROVAL_DECIDE', { id, approved });
-    window.close();
+    if (!follows) {
+      window.close();
+      return;
+    }
+    renderResult({ state: 'sending', label: 'Sending', detail: 'Handing the request to the endpoint.', live: true });
+    void followSend(request!.sendId!, Date.now());
   } catch (error) {
     app.insertAdjacentHTML('afterbegin', `<p class="error">${escapeHtml(error instanceof Error ? error.message : error)}</p>`);
   }
@@ -216,6 +240,120 @@ function tokenRequestHtml(pending: PendingApproval): string {
     ${rawHtml('Raw request from the site', pending.payload)}`;
 }
 
+// --- after Confirm: follow the transaction to an outcome ------------------
+// Before this existed, pressing Confirm closed the window and the user was told nothing at
+// all - not the hash, not whether it mined, not whether it reverted. A confirmed contract
+// deployment and a click that did nothing looked exactly the same, which is how someone
+// deploys the same contract twice.
+
+const POLL_MS = 1_200;
+/** The hash, once seen, is kept even if the record later becomes unreadable. */
+let lastHash: Hex | undefined;
+
+const OUTCOME_TONE: Record<SendOutcome['state'], string> = {
+  sending: 'pending',
+  confirmed: 'ok',
+  failed: 'bad',
+  unknown: 'unknown',
+};
+
+function resultHashHtml(outcome: SendOutcome, explorer: string | undefined): string {
+  if (!outcome.hash) {
+    return '<p class="muted dim">No transaction hash yet. Nothing has reached the endpoint that this wallet can point you at.</p>';
+  }
+  const url = explorerTxUrl(explorer, outcome.hash);
+  // Full width and stacked rather than a `kv` row: a 66-character hash squeezed into the
+  // value column wraps mid-string against a wrapped label, which is the one string on this
+  // screen a user may need to read character by character.
+  return `
+    <div class="result-hash">
+      <span class="kv-k">Transaction hash</span>
+      <span class="address">${escapeHtml(outcome.hash)}</span>
+      <span class="row result-hash-actions">
+        <button class="secondary" id="result-copy" type="button">Copy hash</button>
+        ${url ? `<a class="linkish" href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener">Open in the block explorer ↗</a>` : ''}
+      </span>
+    </div>`;
+}
+
+/**
+ * One screen, four things it can say: in flight, confirmed, failed, or could-not-tell. It
+ * never says nothing, and the Close button is present in every one of them - the user decides
+ * when they have finished reading, not a timer.
+ */
+function renderResult(outcome: SendOutcome, extra: { record?: SendRecord | null; explorer?: string } = {}): void {
+  const record = extra.record;
+  const pending = request;
+  app.innerHTML = `
+    <div class="send-result ${escapeHtml(OUTCOME_TONE[outcome.state])}">
+      <span class="pill">Transaction ${escapeHtml(outcome.state === 'sending' ? 'in flight' : outcome.state === 'unknown' ? 'outcome unknown' : outcome.state)}</span>
+      <h1 style="margin-top:10px">${escapeHtml(outcome.label)}${outcome.live ? '<span class="result-dots" aria-hidden="true"></span>' : ''}</h1>
+      <p class="result-detail">${escapeHtml(outcome.detail)}</p>
+      ${outcome.error ? `<div class="send-warn">${escapeHtml(outcome.error)}</div>` : ''}
+      ${resultHashHtml(outcome, extra.explorer)}
+      <div class="kv-list result-facts">
+        ${pending ? kv('Requested by', pending.origin) : ''}
+        ${pending?.network ? kv('Network', `${pending.network.name} · chain ${pending.network.chainId}`) : ''}
+        ${pending?.network ? kv('Endpoint', pending.network.rpcUrl, true) : ''}
+        ${record?.blockNumber ? kv('Block', record.blockNumber.toLocaleString()) : ''}
+        ${record?.gasUsed ? kv('Gas used', BigInt(record.gasUsed).toLocaleString()) : ''}
+        ${record?.contractAddress ? kv('Deployed at', record.contractAddress, true) : ''}
+        ${record?.creation && !record.contractAddress && record.status === 'confirmed'
+    ? kv('Deployed at', 'not stated by the receipt') : ''}
+      </div>
+      <p class="muted">${escapeHtml(outcome.live
+    ? 'This is recorded in Activity. Closing this window does not cancel anything and does not lose the record - the wallet keeps following it, and the toolbar badge counts it while it is in flight.'
+    : 'This is recorded in Activity, where you can find it again.')}</p>
+      <div class="approval-actions">
+        ${outcome.live ? '' : '<button class="secondary" id="result-recheck" type="button">Check again</button>'}
+        <button id="result-close" type="button">Close</button>
+      </div>
+    </div>`;
+  document.querySelector('#result-close')?.addEventListener('click', () => window.close());
+  document.querySelector('#result-recheck')?.addEventListener('click', () => {
+    if (request?.sendId) void followSend(request.sendId, 0);
+  });
+  const copy = document.querySelector<HTMLButtonElement>('#result-copy');
+  copy?.addEventListener('click', () => {
+    if (!outcome.hash) return;
+    void navigator.clipboard.writeText(outcome.hash).then(() => {
+      copy.textContent = 'Copied';
+      setTimeout(() => { copy.textContent = 'Copy hash'; }, 1_200);
+    }).catch(() => { copy.textContent = 'Copy failed'; });
+  });
+}
+
+/**
+ * Poll the worker for this one record until the answer stops being able to change.
+ *
+ * `confirmedAt` is when the user pressed Confirm, which is what tells a record that does not
+ * exist YET (the worker is still writing it) apart from one that will never exist. A re-check
+ * passes 0 so the grace window cannot mask a genuinely missing record a second time.
+ */
+async function followSend(sendId: string, confirmedAt: number): Promise<void> {
+  if (poll !== null) { clearTimeout(poll); poll = null; }
+  let response: { record: SendRecord | null; watching: boolean; watchError?: string; explorer?: string } | null = null;
+  let unreachable = false;
+  try {
+    response = await background('APPROVAL_SEND_STATE', { sendId });
+  } catch {
+    // The worker did not answer. That is "could not check", never "failed": whatever was
+    // broadcast is on the network regardless of whether this window can see it.
+    unreachable = true;
+  }
+  if (response?.record?.hash) lastHash = response.record.hash;
+  const outcome = describeSendOutcome(response?.record ?? null, {
+    now: Date.now(),
+    confirmedAt,
+    watching: response?.watching ?? false,
+    ...(response?.watchError ? { watchError: response.watchError } : {}),
+    ...(unreachable ? { unreachable: true } : {}),
+    ...(lastHash ? { lastHash } : {}),
+  });
+  renderResult(outcome, { record: response?.record ?? null, ...(response?.explorer ? { explorer: response.explorer } : {}) });
+  if (outcome.live) poll = setTimeout(() => void followSend(sendId, confirmedAt), POLL_MS);
+}
+
 // --- render ---------------------------------------------------------------
 
 const KIND_LABEL: Record<PendingApproval['kind'], string> = {
@@ -251,6 +389,9 @@ async function render() {
   if (!id) throw new Error('Missing approval id');
   const pending = await background<PendingApproval | null>('APPROVAL_GET', { id });
   if (!pending) throw new Error('This request expired. Return to the dapp and try again.');
+  // Kept for the result screen: deciding deletes the pending record, so after Confirm there is
+  // nothing left in storage to re-read the origin and endpoint from.
+  request = pending;
   let body: string;
   try {
     body = bodyFor(pending);

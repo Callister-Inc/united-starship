@@ -428,6 +428,193 @@ export function dappSendRecord(input: {
   };
 }
 
+// --- what happened to a send, for the screen that watched it go --------------
+
+/**
+ * How long the service worker follows a broadcast transaction before it stops. Mirrors
+ * `SEND_RECEIPT_TIMEOUT_MS` in the worker; kept here because `describeSendOutcome` is pure and
+ * has to decide, without asking the worker, when "still waiting" has become "we cannot tell".
+ */
+export const SEND_FOLLOW_MS = 180_000;
+
+/**
+ * A record whose heartbeat is older than this, with no live watcher, means the worker stopped
+ * updating it - MV3 evicted it mid-wait. `watchSend` beats every second, so this is generous.
+ */
+export const SEND_STALE_MS = 20_000;
+
+/**
+ * A record stuck at `signing` this long has lost its worker between the record being written
+ * and a hash existing. Deliberately much longer than `SEND_STALE_MS`: signing is not a
+ * heartbeat loop, it is up to three sequential RPC calls (nonce, gas, fee) each of which
+ * `rpcRequest` allows 30 seconds, so a slow-but-alive endpoint must not be called dead.
+ */
+export const SEND_SIGNING_STALE_MS = 120_000;
+
+/** How long after Confirm a record may legitimately not exist yet: the worker is still writing it. */
+export const SEND_RECORD_GRACE_MS = 20_000;
+
+/**
+ * Three outcomes and an in-flight state, never a fourth and never nothing.
+ *
+ * `unknown` is a real answer, not a blank: it is what the wallet says when it can no longer
+ * follow a transaction it has already broadcast. It must never be shown as `failed` - a
+ * transaction the wallet lost track of may well be mining right now, and telling the user it
+ * failed invites them to send it a second time. That is the exact mistake this screen exists
+ * to prevent.
+ */
+export type SendOutcomeState = 'sending' | 'confirmed' | 'failed' | 'unknown';
+
+export interface SendOutcome {
+  state: SendOutcomeState;
+  /** Heading. Short, and never says "sent" for something that has only been broadcast. */
+  label: string;
+  /** One sentence stating exactly what is known, and what is not. */
+  detail: string;
+  /** Whether the answer can still change, and therefore whether the screen keeps polling. */
+  live: boolean;
+  /**
+   * Present from the instant a hash exists, in EVERY state including `unknown` - the hash is
+   * the one thing that lets a user find out for themselves when the wallet cannot.
+   */
+  hash?: Hex;
+  /** Node-supplied text on `failed`. Attacker-influenced: escape it before rendering. */
+  error?: string;
+}
+
+/**
+ * What to tell the user about a send, from what is actually known about it.
+ *
+ * Pure so it can be tested without a browser, and shared rather than re-derived: the approval
+ * window is the only surface that watches a transaction from the moment it is signed, and
+ * getting this mapping wrong is precisely how a broadcast reads as a confirmation.
+ */
+export function describeSendOutcome(record: SendRecord | null | undefined, context: {
+  now: number;
+  /** When the user pressed Confirm. A record does not exist for a moment after that. */
+  confirmedAt: number;
+  /** Whether the worker currently holds a live receipt watcher for this record. */
+  watching: boolean;
+  /** The worker's last failure while reading the receipt, if its latest attempt failed. */
+  watchError?: string;
+  /** Set when the worker itself could not be reached, so nothing at all could be read. */
+  unreachable?: boolean;
+  /** The last hash this screen saw, so a record that vanishes still shows something usable. */
+  lastHash?: Hex;
+}): SendOutcome {
+  const { now, confirmedAt, watching, watchError, unreachable, lastHash } = context;
+  const hash = record?.hash ?? lastHash;
+  const withHash = hash ? { hash } : {};
+
+  // Nothing could be read at all. Not a failure: the transaction is not in this window.
+  if (unreachable) {
+    return {
+      state: 'unknown',
+      label: 'Could not check',
+      detail: 'United Starship could not reach its own background service to ask what happened. The transaction was not cancelled by this - whatever was broadcast is still on the network.',
+      live: false,
+      ...withHash,
+    };
+  }
+
+  if (!record) {
+    // The worker writes the record before it signs, so within the grace window "not there yet"
+    // means "being written", not "lost".
+    if (now - confirmedAt < SEND_RECORD_GRACE_MS) {
+      return { state: 'sending', label: 'Sending', detail: 'Signing the transaction and handing it to the endpoint.', live: true, ...withHash };
+    }
+    return {
+      state: 'unknown',
+      label: 'Could not tell',
+      detail: 'United Starship has no record of this transaction, so it cannot say whether it was broadcast. Check the account on a block explorer before sending it again.',
+      live: false,
+      ...withHash,
+    };
+  }
+
+  // The endpoint in use has disowned the transaction. Recorded locally, so this is possible
+  // after an endpoint switch and is genuinely "cannot tell", not "failed".
+  if (record.notFound) {
+    return {
+      state: 'unknown',
+      label: 'Could not tell',
+      detail: 'The endpoint now selected does not know this transaction. It was broadcast from this wallet, but the chain currently selected has no record of it.',
+      live: false,
+      ...withHash,
+    };
+  }
+
+  if (record.status === 'failed') {
+    return {
+      state: 'failed',
+      label: 'Failed',
+      detail: 'This transaction did not go through.',
+      live: false,
+      ...withHash,
+      ...(record.error ? { error: record.error } : {}),
+    };
+  }
+
+  if (record.status === 'confirmed') {
+    return {
+      state: 'confirmed',
+      label: 'Confirmed',
+      detail: record.blockNumber
+        ? `Included in block ${record.blockNumber.toLocaleString()} and it did not revert.`
+        : 'Mined, and it did not revert.',
+      live: false,
+      ...withHash,
+    };
+  }
+
+  if (record.status === 'signing') {
+    // No hash was ever recorded. If the worker has also stopped touching the record, the
+    // wallet cannot say whether anything reached the network - which is exactly what it says.
+    if (now - record.updatedAt > SEND_SIGNING_STALE_MS) {
+      return {
+        state: 'unknown',
+        label: 'Could not tell',
+        detail: 'United Starship stopped following this transaction before it recorded a hash, so it cannot say whether it was ever broadcast. Check the account on a block explorer before sending it again.',
+        live: false,
+        ...withHash,
+      };
+    }
+    return { state: 'sending', label: 'Sending', detail: 'Signing the transaction and handing it to the endpoint.', live: true, ...withHash };
+  }
+
+  // Broadcast, not mined. The two must never read the same: a hash proves the endpoint
+  // accepted the transaction and nothing more.
+  //
+  // When this becomes "cannot tell" rather than "still waiting" is a distinction worth being
+  // exact about. A transaction that simply has not been mined yet is NOT lost - the wallet is
+  // still successfully asking and the endpoint is still answering "not yet", which is a real
+  // answer. What makes it unknown is losing the ability to ask at all: the endpoint stopped
+  // answering (`watchError`), or the watcher is gone and its heartbeat has gone cold. Either
+  // one only becomes terminal once the follow window has run out.
+  const lostWatcher = !watching && now - record.updatedAt > SEND_STALE_MS;
+  const gaveUp = now - record.createdAt > SEND_FOLLOW_MS;
+  if (gaveUp && (watchError !== undefined || lostWatcher)) {
+    return {
+      state: 'unknown',
+      label: 'Could not tell',
+      detail: watchError
+        ? `United Starship followed this for ${Math.round(SEND_FOLLOW_MS / 60_000)} minutes and never got a receipt. The last check of the endpoint failed: ${watchError}`
+        : `United Starship followed this for ${Math.round(SEND_FOLLOW_MS / 60_000)} minutes and the endpoint never returned a receipt. It was broadcast; whether it has been mined is not something this wallet can currently establish.`,
+      live: false,
+      ...withHash,
+    };
+  }
+  return {
+    state: 'sending',
+    label: 'Broadcast · waiting to be mined',
+    detail: watchError
+      ? `The endpoint accepted this transaction. It has not been mined yet, and the last check failed: ${watchError}`
+      : 'The endpoint accepted this transaction. It has not been mined yet - a hash means broadcast, not confirmed.',
+    live: true,
+    ...withHash,
+  };
+}
+
 /** `https://explorer/tx/0x…`, only when the network actually declares an explorer. */
 export function explorerTxUrl(explorer: string | undefined, hash: Hex): string | undefined {
   if (!explorer) return undefined;
