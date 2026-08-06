@@ -689,12 +689,25 @@ function activityRowHtml(record: SendRecord): string {
   const state = record.notFound ? 'unknown' : record.status === 'confirmed' ? 'ok' : record.status === 'failed' ? 'bad' : 'pending';
   const label = record.notFound ? 'Not found on this endpoint'
     : record.status === 'confirmed' ? 'Confirmed' : record.status === 'failed' ? 'Failed' : record.status === 'signing' ? 'Signing…' : 'Pending';
+  // A contract creation has no recipient at all, so it is not described as having one.
+  // Where the receipt named the deployed address, that is shown; where the deployment went
+  // through a FACTORY the receipt names nothing, and the row says the address was not
+  // stated rather than implying there is none.
+  const where = record.to
+    ? `to ${escapeHtml(shortAddress(record.to))}`
+    : record.contractAddress
+      ? `deployed ${escapeHtml(shortAddress(record.contractAddress))}`
+      : record.status === 'confirmed'
+        ? 'no recipient · deployed address not stated by the receipt'
+        : 'no recipient · contract creation';
+  const block = record.blockNumber ? ` · block ${record.blockNumber.toLocaleString()}` : '';
   return `
     <div class="act-row ${state}">
       <span class="act-dot"></span>
       <span class="act-meta">
         <span class="act-title">${escapeHtml(`${label} · ${sendRecordLabel(record)}`)}</span>
-        <span class="address">to ${escapeHtml(shortAddress(record.to))}${record.blockNumber ? ` · block ${record.blockNumber.toLocaleString()}` : ''}</span>
+        <span class="address">${where}${block}</span>
+        ${record.origin ? `<span class="act-origin">asked for by ${escapeHtml(record.origin)}</span>` : ''}
         ${record.notFound ? '<span class="act-err">This endpoint does not know this transaction. It was sent from this wallet, but the chain now selected has no record of it.</span>' : ''}
         ${record.error && !record.notFound ? `<span class="act-err">${escapeHtml(record.error)}</span>` : ''}
       </span>
@@ -703,24 +716,31 @@ function activityRowHtml(record: SendRecord): string {
 }
 
 /**
- * Transactions this wallet sent from the active account on the active network, newest first.
- * This is the wallet's own record, not chain history: it is what was signed here, which is
- * why it needs no indexer. A send still in flight is also flagged on the tab itself, so
- * navigating away never loses track of it.
+ * Every transaction this wallet signed from the active account on the active network, newest
+ * first - transfers started here AND transactions a connected site asked for, which includes
+ * contract calls and contract deployments. This is the wallet's own record, not chain
+ * history: it is what was signed here, which is why it needs no indexer. A send still in
+ * flight is also flagged on the tab itself, so navigating away never loses track of it.
+ *
+ * The empty state names its own boundary. "Nothing here" is only trustworthy if the user can
+ * tell what would never have been here in the first place - a transaction sent from this
+ * account by some other wallet or script cannot appear, and saying so is the difference
+ * between an empty list that means "none" and one that means "we did not record it".
  */
 function activityTab(current: UiState): string {
   const records = sends?.records ?? [];
   const pending = pendingSendCount();
+  const scope = `<p class="muted dim">This list is scoped to <b>${escapeHtml(current.activeNetwork.name)}</b> and this account. It is what <i>this wallet</i> signed and broadcast - transfers you started here and transactions a connected site asked for, deployments included. It is not the account's full chain history: anything sent from this address by another wallet, a script or a different browser profile was never seen by this wallet and cannot appear here, which would need an indexer this wallet deliberately does not use.</p>`;
   if (!records.length) {
     return `
       <h2>Activity</h2>
-      <p class="muted">Nothing sent from this account on ${escapeHtml(current.activeNetwork.name)} yet. Transfers you make from this wallet appear here, newest first, with their hash.</p>
-      <p class="muted dim">This is the wallet's own record of what it signed and broadcast - not the account's full chain history, which would need an indexer this wallet deliberately does not use.</p>`;
+      <p class="muted">This wallet has not signed anything from this account on ${escapeHtml(current.activeNetwork.name)}.</p>
+      ${scope}`;
   }
   return `
     <h2>Activity${pending ? ` <span class="tag known">${num(pending)} in flight</span>` : ''}</h2>
     <div class="act-list scroll">${records.map(activityRowHtml).join('')}</div>
-    <p class="muted dim">Sent from this wallet on ${escapeHtml(current.activeNetwork.name)}, newest first. This is what was signed and broadcast here, not the account's full chain history.</p>`;
+    ${scope}`;
 }
 
 // --- unlocked wallet ---// --- unlocked wallet -----------------------------------------------------
@@ -1831,6 +1851,9 @@ function bindWallet() {
     render();
     if (tab === 'approvals') void loadApprovals();
     if (tab === 'nfts') void loadNfts();
+    // Opening Activity is the user seeing the outcome, which is what the toolbar badge was
+    // holding out for. Re-read afterwards so the row reflects what the worker just wrote.
+    if (tab === 'activity') void call('SEND_SEEN').then(() => loadSends()).catch(() => undefined);
   }));
   bindApprovals();
   bindNfts();

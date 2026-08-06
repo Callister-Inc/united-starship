@@ -14,6 +14,15 @@ import { encodeFunctionData, formatUnits, getAddress, parseUnits, type Hex } fro
 
 export type SendAssetKind = 'native' | 'erc20' | 'erc721' | 'erc1155';
 
+/**
+ * What a persisted record is a record OF. The transfer kinds are what the wallet's own Send
+ * screen produces; `contract` is everything a connected site asks for through
+ * `eth_sendTransaction` - a contract call, or a contract creation, neither of which is a
+ * transfer and neither of which can honestly be squeezed into one. Kept separate from
+ * `SendAssetKind` so the transfer draft cannot accidentally become a contract interaction.
+ */
+export type SendRecordKind = SendAssetKind | 'contract';
+
 /** What the user is trying to send, before any RPC work. */
 export interface SendDraft {
   kind: SendAssetKind;
@@ -295,13 +304,28 @@ export interface SendRecord {
   chainId: Hex;
   rpcUrl: string;
   from: Hex;
-  to: Hex;
-  kind: SendAssetKind;
+  /**
+   * Absent only for a contract creation, which genuinely has no recipient. Everything that
+   * reads this has to handle that rather than printing `undefined` at the user.
+   */
+  to?: Hex;
+  kind: SendRecordKind;
   asset?: Hex;
   symbol: string;
   /** Display amount in whole units (or the item count for ERC-1155). */
   amount: string;
   tokenId?: string;
+  /** The site that asked, for anything this wallet did on a connected dapp's behalf. */
+  origin?: string;
+  /** True when the transaction carries no `to` and therefore deploys code. */
+  creation?: boolean;
+  /**
+   * Filled from the receipt for a direct creation. A contract made by a FACTORY does not set
+   * this - the receipt's `contractAddress` is null there - and the wallet does not guess:
+   * pulling the new address out of a factory's own event would need a project-specific ABI
+   * this wallet deliberately does not carry. Absent means "not stated", never "none".
+   */
+  contractAddress?: Hex;
   hash?: Hex;
   status: 'signing' | 'pending' | 'confirmed' | 'failed';
   /**
@@ -312,6 +336,12 @@ export interface SendRecord {
    */
   checkedRpcUrl?: string;
   notFound?: boolean;
+  /**
+   * Whether the user has actually looked at this record's outcome in Activity. Only the
+   * toolbar badge reads it: a failure has to keep announcing itself until it has been seen,
+   * or the badge clears itself and the failure is silent again.
+   */
+  seen?: boolean;
   error?: string;
   blockNumber?: number;
   gasUsed?: string;
@@ -322,7 +352,73 @@ export interface SendRecord {
 export function sendRecordLabel(record: SendRecord): string {
   if (record.kind === 'erc721') return `${record.symbol} #${record.tokenId}`;
   if (record.kind === 'erc1155') return `${record.amount} × ${record.symbol} #${record.tokenId}`;
+  // A contract interaction is not a transfer, so it is not described as one. The native
+  // amount is named only when it is actually non-zero - most calls move nothing, and
+  // "0 ETH" reads as a transfer that failed rather than as a call that moved no coin.
+  if (record.kind === 'contract') {
+    const what = record.creation ? 'Contract deployment' : 'Contract call';
+    return isZeroAmount(record.amount) ? what : `${what} · ${record.amount} ${record.symbol}`;
+  }
   return `${record.amount} ${record.symbol}`;
+}
+
+function isZeroAmount(amount: string): boolean {
+  return /^0(\.0*)?$/.test(amount.trim());
+}
+
+/**
+ * The transaction fields a connected site asked for, read tolerantly. A malformed request
+ * still has to produce a record: the user was shown an approval and pressed confirm, so
+ * something happened and the wallet owes them a row about it either way.
+ */
+export function parseDappTransaction(input: unknown): { to?: Hex; value: bigint; data: Hex } {
+  const tx = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const rawTo = tx.to;
+  let to: Hex | undefined;
+  if (rawTo !== undefined && rawTo !== null && String(rawTo) !== '') {
+    try { to = getAddress(String(rawTo)) as Hex; } catch { to = undefined; }
+  }
+  let value = 0n;
+  try { value = tx.value === undefined || tx.value === null ? 0n : BigInt(tx.value as string); } catch { value = 0n; }
+  const data = ((tx.data ?? tx.input ?? '0x') as Hex);
+  return { ...(to ? { to } : {}), value, data };
+}
+
+/**
+ * The Activity record for a transaction a connected site asked this wallet to send, built
+ * BEFORE it is signed so the row exists even if signing or broadcast then fails. A dapp
+ * transaction that goes out unrecorded is indistinguishable from one that never went - which
+ * is the whole defect this exists to close.
+ *
+ * `to` is left absent for a creation rather than filled with a placeholder, and the native
+ * `value` is reported as the amount because that is the only quantity the wallet can state
+ * without decoding a contract it does not know.
+ */
+export function dappSendRecord(input: {
+  id: string;
+  network: { id: string; chainId: Hex; rpcUrl: string; symbol: string };
+  from: Hex;
+  origin: string;
+  request: unknown;
+  now: number;
+}): SendRecord {
+  const { to, value } = parseDappTransaction(input.request);
+  return {
+    id: input.id,
+    networkId: input.network.id,
+    chainId: input.network.chainId,
+    rpcUrl: input.network.rpcUrl,
+    from: input.from,
+    ...(to ? { to } : {}),
+    kind: 'contract',
+    symbol: input.network.symbol,
+    amount: formatUnits(value, 18),
+    origin: input.origin,
+    ...(to ? {} : { creation: true }),
+    status: 'signing',
+    createdAt: input.now,
+    updatedAt: input.now,
+  };
 }
 
 /** `https://explorer/tx/0x…`, only when the network actually declares an explorer. */

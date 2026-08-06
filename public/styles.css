@@ -447,6 +447,10 @@ a:hover { text-decoration: underline; }
 .act-meta { display: grid; gap: 1px; min-width: 0; }
 .act-title { font-size: 12px; font-weight: 700; }
 .act-meta .address { font-size: 10.5px; }
+/* Which site asked for this. A dapp transaction the user has forgotten approving is exactly
+   the row that needs its origin naming, and an origin can be long: it wraps rather than
+   stretching the row. */
+.act-origin { font-size: 10.5px; color: var(--text-3); line-height: 1.4; overflow-wrap: anywhere; }
 .act-err { font-size: 10.5px; color: #ffb3ae; line-height: 1.4; }
 .act-hash { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 .act-link { flex: none; padding: 2px 5px; font-size: 12px; color: var(--text-3); }
