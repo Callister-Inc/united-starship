@@ -46,6 +46,35 @@ body {
 body.approval-page { width: 420px; min-height: 600px; }
 body.onboarding { width: auto; min-height: 100vh; }
 
+/* --- the popup fits the frame it is given -------------------------------- */
+/* Chrome renders the toolbar popup at most 800x600 and sizes it to the page. Left to grow,
+   this page lays out 630-1110px tall depending on the tab, so Chrome hands back a 600px
+   window with the rest of the document scrolling behind it - which is what "the extension
+   is oversized" looks like from the outside.
+   So the page is pinned to exactly the height of the frame and made a column: the caution
+   bar, the hero and the wallet header hold their place, and the tab body is the one thing
+   that scrolls. `height` rather than `max-height` because Chrome measures the document to
+   decide the popup size, and a page that is exactly 600px tall always gets the same window
+   instead of one that resizes as the user moves between tabs. */
+body.popup-page {
+  height: 600px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+body.popup-page > .caution,
+body.popup-page > .hero { flex: none; }
+body.popup-page > main {
+  flex: 1 1 auto;
+  min-height: 0; /* a flex child defaults to min-content, which would not let it shrink */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+body.popup-page > main::-webkit-scrollbar { width: 8px; }
+body.popup-page > main::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 999px; }
+body.popup-page > main::-webkit-scrollbar-track { background: transparent; }
+
 /* --- permanent caution bar ---------------------------------------------- */
 /* This wallet does what it is told: it trusts the configured RPC verbatim and
    adds no network, phishing, or allowance checks. That is the point, and this
@@ -429,8 +458,13 @@ a:hover { text-decoration: underline; }
 
 /* --- activity tab ------------------------------------------------------- */
 .act-list { display: grid; gap: 6px; margin: 0 0 4px; }
-/* Long histories scroll inside the tab rather than stretching the popup. */
+/* Long histories scroll inside the tab rather than stretching the popup. In the popup the
+   tab body is already the scroll region, so a second capped scroller nested inside it just
+   gives the user two scrollbars and a list that ends before the note under it; there, this
+   list simply grows and the tab body scrolls. It still applies wherever this markup is
+   rendered outside the popup shell. */
 .act-list.scroll { max-height: 340px; overflow-y: auto; padding-right: 2px; }
+body.popup-page .act-list.scroll { max-height: none; overflow-y: visible; padding-right: 0; }
 .act-list.scroll::-webkit-scrollbar { width: 8px; }
 .act-list.scroll::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 999px; }
 .act-list.scroll::-webkit-scrollbar-track { background: transparent; }
