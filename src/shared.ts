@@ -106,6 +106,12 @@ export const STORAGE_KEYS = {
   pending: 'pendingApprovals',
   approvals: 'approvalScans',
   sends: 'sendTxs',
+  /**
+   * When this wallet began recording what it signs. Activity is the wallet's own log, not a
+   * chain index, so anything signed before this instant is genuinely unrecoverable - and the
+   * screen has to say that rather than render an empty list that reads as "nothing happened".
+   */
+  sendsSince: 'sendRecordingSince',
   nfts: 'nftScans',
   nftWatch: 'nftWatch',
   settings: 'settings',

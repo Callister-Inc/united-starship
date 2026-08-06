@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ZERO_ADDRESS,
   buildSendCall,
+  dappSendRecord,
   erc1155TransferCall,
   erc20TransferCall,
   erc721TransferCall,
@@ -16,6 +17,7 @@ import {
   normalizeAddress,
   normalizeRecipient,
   parseAmount,
+  parseDappTransaction,
   parseTokenCount,
   parseTokenId,
   sendRecordLabel,
@@ -233,5 +235,105 @@ describe('explorer links and labels', () => {
     expect(sendRecordLabel({ ...base, kind: 'erc20', symbol: 'USDC', amount: '25' })).toBe('25 USDC');
     expect(sendRecordLabel({ ...base, kind: 'erc721', symbol: 'STAR', tokenId: '7' })).toBe('STAR #7');
     expect(sendRecordLabel({ ...base, kind: 'erc1155', symbol: 'ITEM', tokenId: '3', amount: '2' })).toBe('2 × ITEM #3');
+  });
+});
+
+/**
+ * Transactions a connected site asks for, which had no coverage at all before: the provider
+ * path signed and broadcast them and wrote nothing down, so a confirmed contract deployment
+ * looked exactly like a click that did nothing. These pin the record that closes that.
+ */
+describe('dapp-initiated transaction records', () => {
+  const NETWORK = { id: 'net-roax', chainId: '0x87' as Hex, rpcUrl: 'https://devrpc.roax.net', symbol: 'ROAX' };
+
+  it('reads a contract call, keeping the recipient it was actually given', () => {
+    const parsed = parseDappTransaction({ to: RECIPIENT, data: '0x63478fe8', value: '0x0' });
+    expect(parsed.to).toBe(RECIPIENT);
+    expect(parsed.value).toBe(0n);
+    expect(parsed.data).toBe('0x63478fe8');
+  });
+
+  it('reads a contract CREATION as having no recipient rather than inventing one', () => {
+    // No `to` at all is the deploy shape, and it is the shape a naive recorder drops.
+    expect(parseDappTransaction({ data: '0x60806040' }).to).toBeUndefined();
+    // An empty string and an explicit null are the same thing on the wire.
+    expect(parseDappTransaction({ to: '', data: '0x60806040' }).to).toBeUndefined();
+    expect(parseDappTransaction({ to: null, data: '0x60806040' }).to).toBeUndefined();
+  });
+
+  it('still yields a record for a malformed request, because the user already confirmed one', () => {
+    const parsed = parseDappTransaction({ to: 'not-an-address', value: 'not-a-number' });
+    expect(parsed.to).toBeUndefined();
+    expect(parsed.value).toBe(0n);
+    expect(parsed.data).toBe('0x');
+    expect(parseDappTransaction(undefined).data).toBe('0x');
+  });
+
+  it('records a contract call against the wallet network, naming the site that asked', () => {
+    const record = dappSendRecord({
+      id: 'r1', network: NETWORK, from: OWNER, origin: 'https://vet.dogtag.test',
+      request: { to: RECIPIENT, data: '0x63478fe8', value: '0x0' }, now: 1_000,
+    });
+    expect(record.kind).toBe('contract');
+    expect(record.to).toBe(RECIPIENT);
+    expect(record.creation).toBeUndefined();
+    expect(record.origin).toBe('https://vet.dogtag.test');
+    // Scoped by the wallet's own network id: chainId is not identifying, a fork shares one.
+    expect(record.networkId).toBe('net-roax');
+    expect(record.chainId).toBe('0x87');
+    // Written before it is signed, so a failure before the broadcast is still visible.
+    expect(record.status).toBe('signing');
+    expect(sendRecordLabel(record)).toBe('Contract call');
+  });
+
+  it('records a contract deployment with no recipient, and labels it as a deployment', () => {
+    const record = dappSendRecord({
+      id: 'r2', network: NETWORK, from: OWNER, origin: 'https://vet.dogtag.test',
+      request: { data: '0x60806040' }, now: 2_000,
+    });
+    expect(record.to).toBeUndefined();
+    expect(record.creation).toBe(true);
+    expect(sendRecordLabel(record)).toBe('Contract deployment');
+    // The wallet cannot know the deployed address until the receipt names it, and a factory
+    // deployment never names one. Absent means "not stated", never "none".
+    expect(record.contractAddress).toBeUndefined();
+  });
+
+  it('calls a bare value transfer what it is, not a contract call', () => {
+    // A site initiating it does not make it a contract interaction: no calldata, no contract.
+    const plain = dappSendRecord({
+      id: 'r4', network: NETWORK, from: OWNER, origin: 'https://vet.dogtag.test',
+      request: { to: RECIPIENT, value: `0x${(3n * 10n ** 18n).toString(16)}` }, now: 4_000,
+    });
+    expect(plain.kind).toBe('native');
+    expect(sendRecordLabel(plain)).toBe('3 ROAX');
+    // An explicit empty calldata is the same transaction.
+    expect(dappSendRecord({
+      id: 'r5', network: NETWORK, from: OWNER, origin: 'https://vet.dogtag.test',
+      request: { to: RECIPIENT, data: '0x' }, now: 4_000,
+    }).kind).toBe('native');
+    // Calldata present, so it IS a call.
+    expect(dappSendRecord({
+      id: 'r6', network: NETWORK, from: OWNER, origin: 'https://vet.dogtag.test',
+      request: { to: RECIPIENT, data: '0x63478fe8' }, now: 4_000,
+    }).kind).toBe('contract');
+    // No recipient is a deployment whether or not it carries calldata.
+    expect(dappSendRecord({
+      id: 'r7', network: NETWORK, from: OWNER, origin: 'https://vet.dogtag.test',
+      request: { data: '0x60806040' }, now: 4_000,
+    }).kind).toBe('contract');
+  });
+
+  it('names the native value only when the call actually moves coin', () => {
+    const call = (value?: string) => dappSendRecord({
+      id: 'r3', network: NETWORK, from: OWNER, origin: 'https://vet.dogtag.test',
+      request: { to: RECIPIENT, data: '0x63478fe8', ...(value === undefined ? {} : { value }) }, now: 3_000,
+    });
+    // Most calls move nothing, and "0 ROAX" reads as a transfer that failed.
+    expect(sendRecordLabel(call())).toBe('Contract call');
+    expect(sendRecordLabel(call('0x0'))).toBe('Contract call');
+    expect(sendRecordLabel(call(`0x${(2n * 10n ** 18n).toString(16)}`))).toBe('Contract call · 2 ROAX');
+    expect(sendRecordLabel({ ...call('0x1'), creation: true, to: undefined }))
+      .toBe('Contract deployment · 0.000000000000000001 ROAX');
   });
 });

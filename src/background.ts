@@ -52,6 +52,7 @@ import {
   buildSendCall,
   feeCeiling,
   formatAmount,
+  dappSendRecord,
   maxSendableNative,
   normalizeAddress,
   normalizeRecipient,
@@ -1158,6 +1159,23 @@ const SEND_STALE_MS = 20_000;
 let activeSend = false;                 // one send is signed at a time
 const sendWatchers = new Set<string>(); // record ids with a live receipt watcher in this worker
 
+/**
+ * When this wallet started keeping the Activity log, stamped the first time anything asks.
+ *
+ * Activity is the wallet's own record of what it signed, not a chain index - so a transaction
+ * signed before this instant is not merely missing, it is unrecoverable, and no reload,
+ * refresh or rescan will bring it back. The screen is given this instant so it can say that
+ * plainly. An install that predates the log gets today's date, which is the honest answer:
+ * the wallet does not know what it did before it started writing it down.
+ */
+async function sendsRecordingSince(): Promise<number> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.sendsSince) as { sendRecordingSince?: number };
+  if (typeof stored.sendRecordingSince === 'number') return stored.sendRecordingSince;
+  const now = Date.now();
+  await chrome.storage.local.set({ [STORAGE_KEYS.sendsSince]: now });
+  return now;
+}
+
 async function readSendRecords(): Promise<SendRecord[]> {
   const stored = await chrome.storage.local.get(STORAGE_KEYS.sends) as { sendTxs?: SendRecord[] };
   return Array.isArray(stored.sendTxs) ? stored.sendTxs : [];
@@ -1393,6 +1411,7 @@ async function sendSubmit(params: Record<string, unknown>): Promise<SendRecord> 
     updatedAt: now,
   };
   await writeSendRecords([...(await readSendRecords()), record]);
+  await refreshActionBadge();
 
   try {
     const transaction = await prepareSendTransaction(network, from, resolved.call);
@@ -1400,10 +1419,13 @@ async function sendSubmit(params: Record<string, unknown>): Promise<SendRecord> 
     const hash = await rpcRequest<Hex>(network, 'eth_sendRawTransaction', [raw]);
     const broadcast = await patchSendRecord(record.id, (current) => ({ ...current, status: 'pending', hash }));
     void watchSend(record.id, network, hash);
+    await refreshActionBadge();
     return broadcast ?? { ...record, status: 'pending', hash };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return (await patchSendRecord(record.id, (current) => ({ ...current, status: 'failed', error: message }))) ?? { ...record, status: 'failed', error: message };
+    const failed = await patchSendRecord(record.id, (current) => ({ ...current, status: 'failed', error: message }));
+    await refreshActionBadge();
+    return failed ?? { ...record, status: 'failed', error: message };
   } finally {
     activeSend = false;
   }
@@ -1416,7 +1438,7 @@ async function watchSend(id: string, network: NetworkConfig, hash: Hex): Promise
   try {
     const deadline = Date.now() + SEND_RECEIPT_TIMEOUT_MS;
     while (Date.now() < deadline) {
-      const receipt = await rpcRequest<{ status?: Hex; blockNumber?: Hex; gasUsed?: Hex } | null>(network, 'eth_getTransactionReceipt', [hash]).catch(() => null);
+      const receipt = await rpcRequest<{ status?: Hex; blockNumber?: Hex; gasUsed?: Hex; contractAddress?: Hex | null } | null>(network, 'eth_getTransactionReceipt', [hash]).catch(() => null);
       if (receipt) {
         const reverted = receipt.status !== undefined && BigInt(receipt.status) === 0n;
         await patchSendRecord(id, (current) => ({
@@ -1425,7 +1447,11 @@ async function watchSend(id: string, network: NetworkConfig, hash: Hex): Promise
           ...(reverted ? { error: 'The transaction reverted on chain. The fee was still spent.' } : {}),
           ...(receipt.blockNumber ? { blockNumber: Number(BigInt(receipt.blockNumber)) } : {}),
           ...(receipt.gasUsed ? { gasUsed: receipt.gasUsed } : {}),
+          // Only a DIRECT creation gets one; a factory call leaves it null and the wallet
+          // says nothing rather than guessing which of the deployed contracts was meant.
+          ...(receipt.contractAddress ? { contractAddress: receipt.contractAddress } : {}),
         }));
+        await refreshActionBadge();
         return;
       }
       // Heartbeat, so a stalled watcher is distinguishable from an evicted one.
@@ -1434,6 +1460,32 @@ async function watchSend(id: string, network: NetworkConfig, hash: Hex): Promise
     }
   } finally {
     sendWatchers.delete(id);
+    await refreshActionBadge();
+  }
+}
+
+/**
+ * The toolbar badge: the only surface a user sees while the popup is shut, and therefore the
+ * only place a dapp-initiated transaction can announce itself at all. It says one of three
+ * things and never nothing - in flight, or a finished transaction that failed and has not
+ * been looked at, or clear. Deliberately `chrome.action`, which needs no extra permission:
+ * a wallet asking for `notifications` at install time costs more trust than it returns.
+ */
+async function refreshActionBadge(): Promise<void> {
+  try {
+    const records = await readSendRecords();
+    const inFlight = records.filter((record) => record.status === 'signing' || record.status === 'pending').length;
+    const failed = records.filter((record) => record.status === 'failed' && !record.seen).length;
+    const text = inFlight ? String(inFlight) : failed ? '!' : '';
+    await chrome.action.setBadgeText({ text });
+    if (text) await chrome.action.setBadgeBackgroundColor({ color: inFlight ? '#8a6d00' : '#7f1d1d' });
+    await chrome.action.setTitle({
+      title: inFlight ? `United Starship - ${inFlight} transaction${inFlight === 1 ? '' : 's'} in flight`
+        : failed ? `United Starship - ${failed} transaction${failed === 1 ? '' : 's'} failed`
+          : 'United Starship - a powerful EVM wallet',
+    });
+  } catch {
+    // The badge is an indicator, never a gate: it must not be able to fail a send.
   }
 }
 
@@ -1459,6 +1511,7 @@ async function sendState() {
     records,
     busy: activeSend || records.some((record) => record.status === 'signing' || record.status === 'pending'),
     explorer: state.activeNetwork.explorer,
+    recordingSince: await sendsRecordingSince(),
   };
 }
 
@@ -1602,9 +1655,36 @@ async function handleProvider(method: string, params: unknown[], origin: string,
       if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Wallet is locked');
       const preview = await buildTransactionPreview(state.activeNetwork, status.address, params[0]);
       await requestApproval({ kind: 'transaction', origin, title: 'Sign and send transaction', payload: params[0], ...(preview ? { preview } : {}) });
-      const transaction = await prepareTransaction(state.activeNetwork, params[0], status.address);
-      const { raw } = await keyring<{ raw: Hex }>('SIGN_TRANSACTION', { address: status.address, transaction: serializeTransaction(transaction) });
-      return rpcRequest(state.activeNetwork, 'eth_sendRawTransaction', [raw]);
+      // Past the approval, so the user has committed to this: from here every outcome is
+      // recorded. A dapp transaction used to be signed and broadcast with nothing written
+      // down at all, which left a confirmed deployment looking exactly like a click that
+      // did nothing. The record is written BEFORE signing so a failure between here and the
+      // broadcast is visible too, and the hash is persisted the instant it exists because
+      // the receipt wait after it is a setTimeout loop MV3 can kill.
+      const record = dappSendRecord({
+        id: crypto.randomUUID(),
+        network: state.activeNetwork,
+        from: status.address,
+        origin,
+        request: params[0],
+        now: Date.now(),
+      });
+      await writeSendRecords([...(await readSendRecords()), record]);
+      await refreshActionBadge();
+      try {
+        const transaction = await prepareTransaction(state.activeNetwork, params[0], status.address);
+        const { raw } = await keyring<{ raw: Hex }>('SIGN_TRANSACTION', { address: status.address, transaction: serializeTransaction(transaction) });
+        const hash = await rpcRequest<Hex>(state.activeNetwork, 'eth_sendRawTransaction', [raw]);
+        await patchSendRecord(record.id, (current) => ({ ...current, status: 'pending', hash }));
+        void watchSend(record.id, state.activeNetwork, hash);
+        await refreshActionBadge();
+        return hash;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await patchSendRecord(record.id, (current) => ({ ...current, status: 'failed', error: message }));
+        await refreshActionBadge();
+        throw error;
+      }
     }
     case 'personalSign': {
       requirePermission(origin, state.permissions, status.address);
@@ -1846,6 +1926,16 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
     case 'SEND_QUOTE': return sendQuote(params);
     case 'SEND_SUBMIT': return sendSubmit(params);
     case 'SEND_STATE': return sendState();
+    // The user has now looked at Activity, so a failure that was announcing itself on the
+    // badge has been seen. In-flight transactions are untouched: they are still in flight.
+    case 'SEND_SEEN': {
+      const records = await readSendRecords();
+      if (records.some((record) => record.status === 'failed' && !record.seen)) {
+        await writeSendRecords(records.map((record) => record.status === 'failed' ? { ...record, seen: true } : record));
+      }
+      await refreshActionBadge();
+      return null;
+    }
 
     case 'PERMISSION_REVOKE': {
       const { permissions } = await getState();
@@ -1869,6 +1959,9 @@ chrome.runtime.onInstalled.addListener((details) => {
 });
 void ensureState();
 scheduleAutoLockAlarm();
+// MV3 resets the badge when it evicts the worker, so recompute it on every wake - otherwise
+// a transaction that is still in flight loses the only indicator it has while the popup is shut.
+void refreshActionBadge();
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.target !== 'BACKGROUND') return false;
