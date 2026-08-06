@@ -38,12 +38,17 @@ async function decide(approved: boolean) {
     // The send is released by this call, so for a transaction the window must be handed over
     // to the result view rather than closed - closing here is the defect, not the cleanup.
     const follows = approved && request?.kind === 'transaction' && Boolean(request.sendId);
-    if (follows) renderResult({ state: 'sending', label: 'Sending', detail: 'Handing the request to the endpoint.', live: true });
+    // Nothing is rendered until this RESOLVES. `resolveApproval` throws when its resolver has
+    // gone - which is precisely what an MV3 eviction produces, and a window left open while
+    // someone reads it is the ideal condition for one. Painting "Sending" first would leave
+    // that error sitting under a live in-flight screen for a transaction that was never
+    // released: the fourth state this screen exists to rule out.
     await background('APPROVAL_DECIDE', { id, approved });
     if (!follows) {
       window.close();
       return;
     }
+    renderResult({ state: 'sending', label: 'Sending', detail: 'Handing the request to the endpoint.', live: true });
     void followSend(request!.sendId!, Date.now());
   } catch (error) {
     app.insertAdjacentHTML('afterbegin', `<p class="error">${escapeHtml(error instanceof Error ? error.message : error)}</p>`);

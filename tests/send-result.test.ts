@@ -227,6 +227,21 @@ describe('the approval window follows the transaction it authorised', () => {
     expect(decide).toMatch(/followSend\(request!\.sendId!/);
   });
 
+  it('shows nothing in flight until the decision has actually been accepted', () => {
+    // resolveApproval throws when its resolver is gone - which is what an MV3 eviction
+    // produces, and an approval window left open while someone reads it is the ideal
+    // condition for one. Rendering "Sending" optimistically would leave that error sitting
+    // under a live in-flight screen for a transaction that was never released.
+    const decide = approvalSrc.slice(approvalSrc.indexOf('async function decide('), approvalSrc.indexOf('// --- shared pieces'));
+    const accepted = decide.indexOf("await background('APPROVAL_DECIDE'");
+    const paint = decide.indexOf("renderResult({ state: 'sending'");
+    expect(accepted).toBeGreaterThan(-1);
+    expect(paint).toBeGreaterThan(-1);
+    expect(paint).toBeGreaterThan(accepted);
+    // And the failure still lands on the review screen, which is the accurate one.
+    expect(decide).toMatch(/app\.insertAdjacentHTML\('afterbegin', `<p class="error">/);
+  });
+
   it('the worker stops tearing the window down for an approved transaction', () => {
     const resolve = backgroundSrc.slice(
       backgroundSrc.indexOf('async function resolveApproval('),
