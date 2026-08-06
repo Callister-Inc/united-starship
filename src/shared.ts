@@ -81,6 +81,16 @@ export interface PendingApproval {
   createdAt: number;
   /** Present for `kind: 'transaction'`. */
   preview?: TransactionPreview;
+  /**
+   * Present for `kind: 'transaction'`: the id the `SendRecord` for this request will be
+   * written under, minted BEFORE the approval is queued.
+   *
+   * That ordering is the whole point. The approval window used to be closed by the same call
+   * that unblocked the send, so the signing, the broadcast and the receipt wait all happened
+   * after it was gone and the user was told nothing. Handing the window the id up front lets
+   * it stay open and follow the transaction it just authorised.
+   */
+  sendId?: string;
   // The network this request will be signed against, stamped when the approval is queued.
   // The wallet applies no network checks of its own, so the approval screen shows the chain
   // ID and RPC URL verbatim: that is what the user is being asked to verify.

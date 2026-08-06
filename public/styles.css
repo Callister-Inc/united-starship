@@ -456,6 +456,48 @@ a:hover { text-decoration: underline; }
 }
 .send-review .row button { flex: 1; }
 
+/* --- the approval window after Confirm ----------------------------------- */
+/* The window used to close on Confirm, so a transaction was authorised and then reported on
+   nowhere. It now stays and shows one of four things - in flight, confirmed, failed, or
+   could-not-tell - and the user closes it. The tone is carried by a rule down the left edge
+   rather than a coloured panel: green for a mined transaction, red for a failed one, and a
+   deliberately NEUTRAL steel for could-not-tell, which must not read as either. */
+.send-result { padding-top: 4px; }
+.send-result .pill { text-transform: uppercase; letter-spacing: .06em; }
+.send-result h1 { display: flex; align-items: baseline; gap: 2px; }
+.send-result .result-detail {
+  margin: 8px 0 12px; padding: 10px 12px 10px 14px;
+  border-radius: 10px; background: var(--panel);
+  font-size: 12px; line-height: 1.5; color: var(--text-2);
+  border-left: 3px solid var(--line-2);
+}
+.send-result.pending .result-detail { border-left-color: var(--hazard); }
+.send-result.ok .result-detail { border-left-color: var(--ok); }
+.send-result.bad .result-detail { border-left-color: var(--danger); }
+.send-result.unknown .result-detail { border-left-color: var(--steel); }
+.send-result.ok h1 { color: var(--ok); }
+.send-result.bad h1 { color: #ffb3ae; }
+.result-facts { margin: 12px 0; }
+/* The hash gets the full width: it is the one string here a user may have to read or retype
+   character by character, and a 66-character value in the narrow `kv` column wraps mid-hash. */
+.result-hash {
+  display: grid; gap: 5px; margin: 10px 0;
+  padding: 10px 12px; border-radius: 10px;
+  background: var(--panel); box-shadow: inset 0 0 0 1px var(--line);
+}
+.result-hash .kv-k { width: auto; }
+.result-hash .address { font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.result-hash-actions { gap: 12px; margin: 2px 0 0; align-items: center; }
+.result-hash-actions button { width: auto; padding: 6px 12px; font-size: 11px; }
+/* One button while it is in flight, two once it has settled: let the column count follow the
+   children rather than pinning Close to half the width on its own. */
+.send-result .approval-actions { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; }
+/* "Sending…" that is visibly alive, so a stalled screen is distinguishable from a working
+   one. Reduced-motion gets the static ellipsis rather than nothing. */
+.result-dots::after { content: "…"; animation: resultdots 1.4s steps(4, end) infinite; }
+@keyframes resultdots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75%, 100% { content: "…"; } }
+@media (prefers-reduced-motion: reduce) { .result-dots::after { animation: none; content: "…"; } }
+
 /* --- activity tab ------------------------------------------------------- */
 .act-list { display: grid; gap: 6px; margin: 0 0 4px; }
 /* Long histories scroll inside the tab rather than stretching the popup. In the popup the

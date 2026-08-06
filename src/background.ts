@@ -49,6 +49,8 @@ import {
 } from './approvals';
 import {
   NATIVE_DECIMALS,
+  SEND_FOLLOW_MS,
+  SEND_STALE_MS,
   buildSendCall,
   feeCeiling,
   formatAmount,
@@ -422,12 +424,20 @@ async function requestApproval(input: Omit<PendingApproval, 'id' | 'createdAt' |
 
 async function resolveApproval(id: string, approved: boolean): Promise<void> {
   const current = await chrome.storage.local.get(STORAGE_KEYS.pending) as { pendingApprovals?: PendingApproval[] };
+  const pending = (current.pendingApprovals ?? []).find((item) => item.id === id);
   await chrome.storage.local.set({ [STORAGE_KEYS.pending]: (current.pendingApprovals ?? []).filter((item) => item.id !== id) });
   const resolver = approvalResolvers.get(id);
   if (!resolver) throw new Error('Approval request expired; ask the dapp to try again');
   approvalResolvers.delete(id);
   resolver.resolve(approved);
-  if (resolver.windowId !== undefined) await chrome.windows.remove(resolver.windowId).catch(() => undefined);
+  // An APPROVED transaction keeps its window: resolving above is what releases the send, so
+  // closing here would tear the window down at the exact moment there is finally something to
+  // report - which is how a confirmed deployment came to look identical to a click that did
+  // nothing. The window switches to following the transaction and the user closes it. Every
+  // other outcome (a rejection, or any request that resolves the instant it is answered) has
+  // nothing further to show and closes as before.
+  const follows = approved && pending?.kind === 'transaction';
+  if (!follows && resolver.windowId !== undefined) await chrome.windows.remove(resolver.windowId).catch(() => undefined);
 }
 
 function requirePermission(origin: string, permissions: SitePermission[], address: Hex | null): SitePermission {
@@ -1153,11 +1163,18 @@ async function nftArt(params: Record<string, unknown>): Promise<{ image?: string
 // same offscreen keyring and the same configured RPC.
 
 const SEND_KEPT_RECORDS = 12;
-const SEND_RECEIPT_TIMEOUT_MS = 180_000;
-const SEND_STALE_MS = 20_000;
+const SEND_RECEIPT_TIMEOUT_MS = SEND_FOLLOW_MS;
 
-let activeSend = false;                 // one send is signed at a time
-const sendWatchers = new Set<string>(); // record ids with a live receipt watcher in this worker
+let activeSend = false; // one send is signed at a time
+/**
+ * Record ids with a live receipt watcher in THIS worker, and the last failure each one hit
+ * reading the receipt (absent once a read succeeds again).
+ *
+ * The error lives here rather than on the persisted record on purpose: it has exactly the
+ * lifetime of the watcher, so an MV3 eviction takes it with the watcher instead of leaving a
+ * stale "the node stopped answering" stamped on a transaction that has since mined.
+ */
+const sendWatchers = new Map<string, { lastError?: string }>();
 
 /**
  * When this wallet started keeping the Activity log, stamped the first time anything asks.
@@ -1434,11 +1451,18 @@ async function sendSubmit(params: Record<string, unknown>): Promise<SendRecord> 
 /** Best-effort receipt watch. Resumable: the hash is already durable in storage. */
 async function watchSend(id: string, network: NetworkConfig, hash: Hex): Promise<void> {
   if (sendWatchers.has(id)) return;
-  sendWatchers.add(id);
+  const watcher: { lastError?: string } = {};
+  sendWatchers.set(id, watcher);
   try {
     const deadline = Date.now() + SEND_RECEIPT_TIMEOUT_MS;
     while (Date.now() < deadline) {
-      const receipt = await rpcRequest<{ status?: Hex; blockNumber?: Hex; gasUsed?: Hex; contractAddress?: Hex | null } | null>(network, 'eth_getTransactionReceipt', [hash]).catch(() => null);
+      // Why the failure is kept rather than swallowed: an endpoint that has stopped answering
+      // looks identical from here to one that simply has not mined the transaction yet, and a
+      // screen that says "waiting" for three minutes when the node is dead is telling the user
+      // something the wallet does not know. Cleared as soon as a read succeeds.
+      const receipt = await rpcRequest<{ status?: Hex; blockNumber?: Hex; gasUsed?: Hex; contractAddress?: Hex | null } | null>(network, 'eth_getTransactionReceipt', [hash])
+        .then((value) => { delete watcher.lastError; return value; })
+        .catch((error: unknown) => { watcher.lastError = error instanceof Error ? error.message : String(error); return null; });
       if (receipt) {
         const reverted = receipt.status !== undefined && BigInt(receipt.status) === 0n;
         await patchSendRecord(id, (current) => ({
@@ -1512,6 +1536,57 @@ async function sendState() {
     busy: activeSend || records.some((record) => record.status === 'signing' || record.status === 'pending'),
     explorer: state.activeNetwork.explorer,
     recordingSince: await sendsRecordingSince(),
+  };
+}
+
+/**
+ * What the approval window that authorised a transaction is allowed to ask about it.
+ *
+ * Scoped to one record id and deliberately NOT filtered by the active network or account the
+ * way `sendState` is: this window is following the one transaction the user just confirmed,
+ * and switching networks underneath it must not make its own send disappear from it.
+ *
+ * Storage-only apart from the same eviction recovery `sendState` does - and the watch is
+ * restarted BEFORE `watching` is sampled, so a recovered watch never renders one frame of
+ * "could not tell" before reverting to "waiting". The transaction is followed on the endpoint
+ * it was actually broadcast to, not on whatever is selected now.
+ */
+async function approvalSendState(sendId: string): Promise<{
+  record: SendRecord | null;
+  watching: boolean;
+  watchError?: string;
+  explorer?: string;
+}> {
+  const record = (await readSendRecords()).find((entry) => entry.id === sendId) ?? null;
+  if (record?.status === 'pending' && record.hash
+    && !sendWatchers.has(record.id) && Date.now() - record.updatedAt >= SEND_STALE_MS) {
+    void watchSend(record.id, sendRecordNetwork(record, await getState()), record.hash);
+  }
+  const watcher = record ? sendWatchers.get(record.id) : undefined;
+  const state = await getState();
+  const network = record ? state.networks.find((entry) => entry.id === record.networkId) : undefined;
+  return {
+    record,
+    watching: watcher !== undefined,
+    ...(watcher?.lastError ? { watchError: watcher.lastError } : {}),
+    ...(network?.explorer ? { explorer: network.explorer } : {}),
+  };
+}
+
+/**
+ * The endpoint a record was broadcast to, rebuilt from the record itself. A receipt has to be
+ * chased on the chain the transaction actually went to; the record carries that endpoint, and
+ * `rpcRequest` needs nothing else from a network.
+ */
+function sendRecordNetwork(record: SendRecord, state: Awaited<ReturnType<typeof getState>>): NetworkConfig {
+  const known = state.networks.find((entry) => entry.id === record.networkId);
+  return {
+    id: record.networkId ?? 'send-record',
+    name: known?.name ?? 'the endpoint this was sent to',
+    chainId: record.chainId,
+    rpcUrl: record.rpcUrl,
+    symbol: record.symbol,
+    ...(known?.explorer ? { explorer: known.explorer } : {}),
   };
 }
 
@@ -1654,7 +1729,10 @@ async function handleProvider(method: string, params: unknown[], origin: string,
       requirePermission(origin, state.permissions, status.address);
       if (!status.unlocked || !status.address) throw new ProviderRpcError(4100, 'Wallet is locked');
       const preview = await buildTransactionPreview(state.activeNetwork, status.address, params[0]);
-      await requestApproval({ kind: 'transaction', origin, title: 'Sign and send transaction', payload: params[0], ...(preview ? { preview } : {}) });
+      // Minted BEFORE the approval so the approval window is handed the id of the record it
+      // will follow. Nothing is written under it unless the user actually confirms.
+      const sendId = crypto.randomUUID();
+      await requestApproval({ kind: 'transaction', origin, title: 'Sign and send transaction', payload: params[0], sendId, ...(preview ? { preview } : {}) });
       // Past the approval, so the user has committed to this: from here every outcome is
       // recorded. A dapp transaction used to be signed and broadcast with nothing written
       // down at all, which left a confirmed deployment looking exactly like a click that
@@ -1662,7 +1740,7 @@ async function handleProvider(method: string, params: unknown[], origin: string,
       // broadcast is visible too, and the hash is persisted the instant it exists because
       // the receipt wait after it is a setTimeout loop MV3 can kill.
       const record = dappSendRecord({
-        id: crypto.randomUUID(),
+        id: sendId,
         network: state.activeNetwork,
         from: status.address,
         origin,
@@ -1976,6 +2054,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return (current.pendingApprovals ?? []).find((item) => item.id === message.id) ?? null;
     }
     if (message.type === 'APPROVAL_DECIDE') return resolveApproval(message.id, Boolean(message.approved));
+    // Deliberately a top-level message rather than a UI_REQUEST: the approval window polls
+    // this every second or so while a transaction is in flight, and routing it through
+    // `handleUi` would run it past the auto-lock check on a loop. Only the user's own
+    // pointer and key events count as activity - a page polling itself must never be able to
+    // hold decrypted keys resident for as long as it stays open.
+    if (message.type === 'APPROVAL_SEND_STATE') return approvalSendState(String(message.sendId));
     throw new Error('Unknown background message');
   })().then((result) => sendResponse({ result })).catch((error: unknown) => sendResponse({ error: serializeError(error) }));
   return true;
