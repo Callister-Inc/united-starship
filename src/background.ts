@@ -84,7 +84,7 @@ import {
 import type { AccountMeta } from './shared';
 import type { AccountDescriptor, EncryptedVault } from './keyring';
 
-interface KeyringResult { vault: EncryptedVault; accounts: AccountDescriptor[]; activeAddress?: Hex; migrated?: boolean }
+interface KeyringResult { vault: EncryptedVault; accounts: AccountDescriptor[]; hasSeed: boolean; activeAddress?: Hex; migrated?: boolean }
 
 type ApprovalResolution = { resolve: (approved: boolean) => void; windowId?: number };
 const approvalResolvers = new Map<string, ApprovalResolution>();
@@ -260,10 +260,11 @@ async function keyringStatus(): Promise<KeyringStatus> {
   // The service worker owns the encrypted vault and the public account metadata; the
   // offscreen document only reports whether decrypted keys are currently in its memory.
   // Offscreen has no chrome.storage access.
-  const stored = await chrome.storage.local.get([STORAGE_KEYS.vault, STORAGE_KEYS.accounts, STORAGE_KEYS.activeAccountId]) as {
+  const stored = await chrome.storage.local.get([STORAGE_KEYS.vault, STORAGE_KEYS.accounts, STORAGE_KEYS.activeAccountId, STORAGE_KEYS.hasSeed]) as {
     keyringVault?: EncryptedVault;
     accounts?: AccountMeta[];
     activeAccountId?: string;
+    hasSeed?: boolean;
   };
   const accounts = stored.accounts ?? [];
   const { unlocked } = await keyring<{ unlocked: boolean }>('KEYRING_STATUS');
@@ -275,7 +276,10 @@ async function keyringStatus(): Promise<KeyringStatus> {
     active,
     activeAccountId: active?.id ?? null,
     address: active?.address ?? null,
-    hasSeed: accounts.some((account) => account.type === 'hd'),
+    // The stored flag is mirrored out of the vault by the offscreen keyring. An install
+    // that predates the flag has not written it yet (it appears on the next unlock); until
+    // then fall back to the old account-type heuristic rather than hiding the seed UI.
+    hasSeed: typeof stored.hasSeed === 'boolean' ? stored.hasSeed : accounts.some((account) => account.type === 'hd'),
   };
 }
 
@@ -309,6 +313,7 @@ async function applyKeyringResult(result: KeyringResult): Promise<AccountMeta[]>
     [STORAGE_KEYS.vault]: result.vault,
     [STORAGE_KEYS.accounts]: accounts,
     [STORAGE_KEYS.activeAccountId]: activeAccountId,
+    [STORAGE_KEYS.hasSeed]: result.hasSeed,
   });
   return accounts;
 }
@@ -1840,26 +1845,46 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
     case 'WALLET_GENERATE_MNEMONIC':
       return keyring<{ mnemonic: string }>('GENERATE_MNEMONIC', { wordCount: params.wordCount });
 
-    case 'WALLET_CREATE': {
-      const result = await keyring<KeyringResult>('VAULT_CREATE', { mnemonic: params.mnemonic, passphrase: params.passphrase });
-      await applyKeyringResult(result);
-      await broadcast('accountsChanged', result.activeAddress ? [result.activeAddress] : []);
-      return { address: result.activeAddress };
-    }
-    // Restoring an existing HD wallet is the same seal path as create, from a supplied seed.
+    /**
+     * EVERY VAULT STARTS FROM A SEED. The two ways a vault comes to exist - create (a
+     * freshly generated phrase, backed up and confirmed) and restore (the user's own
+     * phrase) - both seal a validated BIP-39 mnemonic. There is deliberately no third,
+     * key-only way in any more: a wallet born from a bare private key could never derive
+     * accounts and had no phrase to reveal - a permanent dead end whose only exit was a
+     * reset that destroyed the key.
+     *
+     * Restore-as-creation is a deliberate choice over supporting a second seed inside an
+     * existing wallet: VaultSecret holds ONE mnemonic, and a multi-seed vault would have to
+     * answer which seed Add-account derives from, which phrase Reveal shows, and how the
+     * two sets of indices are told apart - cost with no gain the single-seed model (the
+     * MetaMask model) does not already deliver. A user with their own phrase restores it as
+     * the wallet's seed; private keys always come in as standalone accounts beside it.
+     */
+    case 'WALLET_CREATE':
     case 'WALLET_IMPORT_SEED': {
+      // Guard against clobbering: sealing a fresh vault over an existing one would silently
+      // destroy its imported keys. The popup never offers create/restore once a wallet
+      // exists, so this only triggers on a stale or hostile caller.
+      if ((await keyringStatus()).exists) throw new Error('A wallet already exists on this device. Reset it before creating or restoring another.');
       const result = await keyring<KeyringResult>('VAULT_CREATE', { mnemonic: params.mnemonic, passphrase: params.passphrase });
       await applyKeyringResult(result);
       await broadcast('accountsChanged', result.activeAddress ? [result.activeAddress] : []);
       return { address: result.activeAddress };
     }
+    // The upgrade route for a wallet that predates the always-seed rule (created from a
+    // bare private key): adopt a phrase into the existing vault, keeping the imported keys.
+    case 'WALLET_ADD_SEED': {
+      const result = await keyring<KeyringResult>('VAULT_ADD_SEED', { mnemonic: params.mnemonic });
+      await applyKeyringResult(result);
+      await broadcast('accountsChanged', result.activeAddress ? [result.activeAddress] : []);
+      return { address: result.activeAddress };
+    }
+    // Import is a post-creation action: it adds a standalone account beside the HD ones and
+    // is never a way to start a wallet (see the always-seed note above).
     case 'WALLET_IMPORT_KEY': {
       const status = await keyringStatus();
-      // With an unlocked wallet, add a standalone account; with no wallet yet, this is the
-      // key-only path (import by private key alone) that seals a fresh vault.
-      const result = status.exists
-        ? await keyring<KeyringResult>('ACCOUNT_IMPORT_KEY', { privateKey: params.privateKey })
-        : await keyring<KeyringResult>('VAULT_CREATE_FROM_KEY', { privateKey: params.privateKey, passphrase: params.passphrase });
+      if (!status.exists) throw new Error('Create a wallet or restore one from its Secret Recovery Phrase first. Private keys are then imported as additional accounts.');
+      const result = await keyring<KeyringResult>('ACCOUNT_IMPORT_KEY', { privateKey: params.privateKey });
       await applyKeyringResult(result);
       await broadcast('accountsChanged', result.activeAddress ? [result.activeAddress] : []);
       return { address: result.activeAddress };
@@ -1868,7 +1893,10 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
       const result = await keyring<KeyringResult>('ACCOUNT_ADD');
       await applyKeyringResult(result);
       await broadcast('accountsChanged', result.activeAddress ? [result.activeAddress] : []);
-      return { address: result.activeAddress };
+      // The derivation index rides along so the UI can say which path the new account
+      // sits at rather than just "an account was added".
+      const added = result.accounts.find((account) => account.address.toLowerCase() === result.activeAddress?.toLowerCase());
+      return { address: result.activeAddress, index: added?.index };
     }
     case 'ACCOUNT_SWITCH': {
       const { accounts } = await keyringStatus();
@@ -1932,7 +1960,7 @@ async function handleUi(method: string, params: Record<string, unknown> = {}): P
       // accounts, active-account pointer, and site permissions are cleared. There is no
       // passphrase recovery, so this is the only way back in after a forgotten passphrase.
       await keyring('KEYRING_LOCK').catch(() => undefined);
-      await chrome.storage.local.remove([STORAGE_KEYS.vault, STORAGE_KEYS.accounts, STORAGE_KEYS.activeAccountId, STORAGE_KEYS.permissions]);
+      await chrome.storage.local.remove([STORAGE_KEYS.vault, STORAGE_KEYS.accounts, STORAGE_KEYS.activeAccountId, STORAGE_KEYS.permissions, STORAGE_KEYS.hasSeed]);
       await broadcast('accountsChanged', []);
       return null;
     }
