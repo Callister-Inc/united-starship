@@ -41,7 +41,7 @@ function startCard(): string {
       <p class="muted" style="margin:0 0 6px">Open <b>United Starship</b> from your browser toolbar, then:</p>
       <ul class="ob-steps">
         <li><b>Create a new wallet</b> - generate a 12- or 24-word Secret Recovery Phrase, back it up, and confirm.</li>
-        <li><b>Import an existing wallet</b> - restore from a Secret Recovery Phrase, or import a single account by private key.</li>
+        <li><b>Import an existing wallet</b> - restore from a Secret Recovery Phrase. Once the wallet exists, import single accounts by private key alongside it.</li>
       </ul>
       <p class="muted dim" style="margin:12px 0 0">Your phrase and keys are encrypted locally (PBKDF2, 310k rounds) and the decrypted material lives only in an offscreen document's memory. Nothing is ever transmitted.</p>
     </div>`;

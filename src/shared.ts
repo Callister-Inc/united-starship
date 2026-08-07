@@ -113,6 +113,14 @@ export const STORAGE_KEYS = {
   vault: 'keyringVault',
   accounts: 'accounts',
   activeAccountId: 'activeAccountId',
+  /**
+   * Whether the vault holds a Secret Recovery Phrase, mirrored out of the (encrypted)
+   * vault by the offscreen keyring on every account change. Public metadata like the
+   * account list: it gates the Add-account / Reveal-phrase UI, and must NOT be derived
+   * from account types - a seeded wallet whose HD accounts were all removed still has
+   * its seed, and losing those buttons over it would be a dead end.
+   */
+  hasSeed: 'hasSeed',
   pending: 'pendingApprovals',
   approvals: 'approvalScans',
   sends: 'sendTxs',

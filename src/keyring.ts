@@ -30,8 +30,14 @@ export type StoredVault = EncryptedVault | LegacyVault;
 
 // The decrypted vault contents. Never persisted in the clear, never leaves the
 // offscreen document except through explicit reveal-behind-passphrase requests.
+//
+// `mnemonic: null` is a LEGACY state, not a creation target: it exists only for vaults
+// sealed before every wallet was required to start from a seed (the v1 single-key vault
+// and the since-removed create-from-private-key path). A wallet born without a seed is a
+// dead end - no Add account, no phrase to reveal, no way out but a reset - so no code may
+// seal a *new* vault with `mnemonic: null`; existing ones gain a seed via addSeedToSecret.
 export interface VaultSecret {
-  mnemonic: string | null; // BIP-39 Secret Recovery Phrase; null for a key-only wallet
+  mnemonic: string | null; // BIP-39 Secret Recovery Phrase; null only for a legacy key-only wallet
   hdIndices: number[];     // active HD address indices (m/44'/60'/0'/0/index)
   importedKeys: Hex[];     // standalone accounts imported by raw private key
 }
@@ -84,6 +90,41 @@ export function assertValidMnemonic(input: string): string {
   const mnemonic = normalizeMnemonic(input);
   if (!isValidMnemonic(mnemonic)) throw new Error('That Secret Recovery Phrase is not valid. Check the words and their order.');
   return mnemonic;
+}
+
+/**
+ * The index the next derived account gets: the LOWEST unused one, not max+1.
+ *
+ * With max+1, removing the account at index 1 and adding again would leave indices
+ * [0, 2, 3] - and no UI re-derives an arbitrary index, so index 1's address (and any
+ * funds sitting at it) would be unreachable forever. Filling the lowest gap makes
+ * Add account the inverse of Remove, and keeps the account set a plain function of
+ * "how many accounts", which is how Ethereum wallets present HD derivation.
+ */
+export function nextHdIndex(indices: number[]): number {
+  const taken = new Set(indices);
+  let index = 0;
+  while (taken.has(index)) index += 1;
+  return index;
+}
+
+/**
+ * Give a legacy key-only wallet (mnemonic: null) a Secret Recovery Phrase, in place.
+ *
+ * This is the upgrade route out of the pre-always-seed dead end: the imported keys are
+ * kept untouched, the phrase becomes the wallet's seed, and the first HD account (index 0)
+ * is derived immediately, exactly as creation would have. A wallet that already has a
+ * phrase is refused - a seed silently replaced is a wallet silently lost.
+ */
+export function addSeedToSecret(secret: VaultSecret, mnemonic: string): VaultSecret {
+  if (secret.mnemonic) throw new Error('This wallet already has a Secret Recovery Phrase');
+  const valid = assertValidMnemonic(mnemonic);
+  // The imported key may BE this seed's index-0 key (the Anvil default key and its
+  // mnemonic, say). Fold it into the HD account rather than keeping both: the key stays
+  // derivable from the seed, and a duplicated address would render as two identical rows.
+  const hdAddress = mnemonicAddress(valid, 0).toLowerCase();
+  const importedKeys = secret.importedKeys.filter((key) => keyAddress(key).toLowerCase() !== hdAddress);
+  return { mnemonic: valid, hdIndices: [0], importedKeys };
 }
 
 export function mnemonicPrivateKey(mnemonic: string, index: number): Hex {

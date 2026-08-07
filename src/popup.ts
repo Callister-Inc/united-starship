@@ -118,10 +118,12 @@ let send: SendForm | null = null;
 let sends: SendState | null = null;
 let sendPoll: ReturnType<typeof setTimeout> | null = null;
 
-// create-wallet flow (the seed is held only in this popup's memory until the final commit)
-type CreateFlow = { step: 1 | 2 | 3; wordCount: 12 | 24; passphrase: string; mnemonic: string; saved: boolean; quiz: number[] };
+// create-wallet flow (the seed is held only in this popup's memory until the final commit).
+// mode 'create' seals a fresh vault; mode 'augment' adds a phrase to an existing wallet that
+// predates the always-seed rule (created from a bare private key) through the same
+// backup + confirm steps, keeping its imported accounts.
+type CreateFlow = { mode: 'create' | 'augment'; step: 1 | 2 | 3; wordCount: 12 | 24; passphrase: string; mnemonic: string; saved: boolean; quiz: number[] };
 let create: CreateFlow | null = null;
-let importTab: 'seed' | 'key' = 'seed';
 let reveal: { kind: 'seed' | 'key'; accountId?: string; secret?: string } | null = null;
 
 const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]!);
@@ -257,6 +259,29 @@ function lockedView(current: UiState): string {
 
 function createView(flow: CreateFlow): string {
   if (flow.step === 1) {
+    if (flow.mode === 'augment') {
+      return `
+      ${wordmark()}
+      <h1 class="center" style="margin-top:8px">Add a Secret Recovery Phrase</h1>
+      <p class="muted center" style="max-width:320px;margin:0 auto 6px">This wallet was created from a private key alone, so it cannot derive new accounts and has no phrase to back up. Adding a phrase fixes both. Your imported accounts are kept exactly as they are.</p>
+      <form id="augment-generate-form" class="stack card">
+        <label>Recovery phrase length
+          <select name="wordCount">
+            <option value="12" ${flow.wordCount === 12 ? 'selected' : ''}>12 words (default)</option>
+            <option value="24" ${flow.wordCount === 24 ? 'selected' : ''}>24 words</option>
+          </select>
+        </label>
+        <button>Generate Secret Recovery Phrase</button>
+      </form>
+      <form id="augment-paste-form" class="stack card">
+        <label>Or use a phrase you already have <span class="dim">12 or 24 words</span>
+          <textarea name="mnemonic" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Enter your phrase, words separated by spaces"></textarea>
+        </label>
+        <button class="secondary">Use this phrase</button>
+      </form>
+      <p class="muted dim center">The phrase is validated (BIP-39 checksum) and sealed into your existing encrypted vault; your first derived account is created from it.</p>
+      <button id="augment-cancel" class="secondary" style="margin-top:10px">Back</button>`;
+    }
     return `
       ${wordmark()}
       <h1 class="center" style="margin-top:8px">Create a new wallet</h1>
@@ -293,7 +318,7 @@ function createView(flow: CreateFlow): string {
     <p class="muted center" style="max-width:320px;margin:0 auto 8px">Fill in these words to confirm you saved the phrase.</p>
     <form id="confirm-form" class="stack card">
       ${flow.quiz.map((index) => `<label>Word #${index + 1}<input name="w${index}" autocomplete="off" autocapitalize="off" spellcheck="false" required placeholder="Word ${index + 1}" /></label>`).join('')}
-      <button>Confirm and create wallet</button>
+      <button>${flow.mode === 'augment' ? 'Confirm and add the phrase' : 'Confirm and create wallet'}</button>
     </form>
     <button id="confirm-back" class="secondary">Back</button>
     <p class="dim muted center">Hint: words ${words.length === 24 ? '1-24' : '1-12'} in the order shown.</p>`;
@@ -316,28 +341,21 @@ function importView(current: UiState): string {
       <p class="muted dim center">Adds a single standalone account to your unlocked wallet, MetaMask-style.</p>
       <button id="import-back" class="secondary" style="margin-top:10px">Back</button>`;
   }
+  // First run restores by Secret Recovery Phrase ONLY. A vault sealed from a bare private
+  // key can never derive accounts and has no phrase to reveal - a permanent dead end - so
+  // every wallet starts from a seed, and key import is a later, additive action.
   return `
     ${wordmark()}
-    <h1 class="center" style="margin-top:8px">Import a wallet</h1>
-    <nav class="tabs two">
-      <button data-import-tab="seed" class="${importTab === 'seed' ? 'active' : ''}">Secret Recovery Phrase</button>
-      <button data-import-tab="key" class="${importTab === 'key' ? 'active' : ''}">Private key</button>
-    </nav>
-    ${importTab === 'seed' ? `
-      <form id="import-seed-form" class="stack card">
-        <label>Secret Recovery Phrase <span class="dim">12 or 24 words</span>
-          <textarea name="mnemonic" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Enter your phrase, words separated by spaces"></textarea>
-        </label>
-        <label>Passphrase <span class="dim">min 8 characters</span><input name="passphrase" type="password" minlength="8" required autocomplete="new-password" placeholder="Encrypts the wallet on this device" /></label>
-        <button>Restore wallet</button>
-      </form>
-      <p class="muted dim center">Restores your HD accounts. The phrase is validated (BIP-39 checksum) before anything is saved.</p>` : `
-      <form id="import-key-form" class="stack card">
-        <label>Private key<input name="privateKey" type="password" autocomplete="off" required placeholder="0x… private key" /></label>
-        <label>Passphrase <span class="dim">min 8 characters</span><input name="passphrase" type="password" minlength="8" required autocomplete="new-password" placeholder="Encrypts the wallet on this device" /></label>
-        <button>Import account</button>
-      </form>
-      <p class="muted dim center">Imports a single standalone account alongside your HD accounts, MetaMask-style.</p>`}
+    <h1 class="center" style="margin-top:8px">Import an existing wallet</h1>
+    <form id="import-seed-form" class="stack card">
+      <label>Secret Recovery Phrase <span class="dim">12 or 24 words</span>
+        <textarea name="mnemonic" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Enter your phrase, words separated by spaces"></textarea>
+      </label>
+      <label>Passphrase <span class="dim">min 8 characters</span><input name="passphrase" type="password" minlength="8" required autocomplete="new-password" placeholder="Encrypts the wallet on this device" /></label>
+      <button>Restore wallet</button>
+    </form>
+    <p class="muted dim center">Restores your HD accounts. The phrase is validated (BIP-39 checksum) before anything is saved.</p>
+    <p class="muted dim center">Only have a private key? Every wallet starts from a Secret Recovery Phrase - create or restore one first, then import the key as an additional account.</p>
     <button id="import-back" class="secondary" style="margin-top:10px">Back</button>`;
 }
 
@@ -354,6 +372,7 @@ function revealView(current: UiState): string {
     return `
       <h1 class="center">${escapeHtml(title)}</h1>
       ${account ? `<p class="muted center">${escapeHtml(account.name)} · ${escapeHtml(shortAddress(account.address))}</p>` : ''}
+      ${account?.type === 'hd' && typeof account.index === 'number' ? `<p class="address center dim">m/44'/60'/0'/0/${account.index}</p>` : ''}
       <div class="error" style="margin-top:8px">Never share this. Anyone who has it controls ${reveal.kind === 'seed' ? 'every account in this wallet' : 'this account'}.</div>
       ${body}
       <button id="reveal-copy" class="secondary small" style="width:auto;margin-top:10px">Copy</button>
@@ -362,6 +381,7 @@ function revealView(current: UiState): string {
   return `
     <h1 class="center">${escapeHtml(title)}</h1>
     ${account ? `<p class="muted center">${escapeHtml(account.name)} · ${escapeHtml(shortAddress(account.address))}</p>` : ''}
+    ${account?.type === 'hd' && typeof account.index === 'number' ? `<p class="address center dim">m/44'/60'/0'/0/${account.index}</p>` : ''}
     <p class="muted center" style="max-width:320px;margin:0 auto 6px">Confirm your passphrase to ${reveal.kind === 'seed' ? 'reveal the recovery phrase' : 'show this account\'s private key'}.</p>
     <form id="reveal-form" class="stack card">
       <label>Passphrase<input name="passphrase" type="password" required autofocus autocomplete="current-password" placeholder="Your wallet passphrase" /></label>
@@ -378,7 +398,7 @@ function accountMenuView(current: UiState): string {
     const isActive = account.id === current.keyring.activeAccountId;
     return `
       <div class="acct-row ${isActive ? 'active' : ''}">
-        <button class="acct-pick" data-switch-account="${escapeHtml(account.id)}">
+        <button class="acct-pick" data-switch-account="${escapeHtml(account.id)}"${account.type === 'hd' && typeof account.index === 'number' ? ` title="Derived at m/44'/60'/0'/0/${account.index}"` : ''}>
           ${identicon(account.address)}
           <span class="acct-meta">
             <span class="acct-name">${escapeHtml(account.name)} ${account.type === 'imported' ? '<span class="tag">Imported</span>' : ''}</span>
@@ -398,10 +418,11 @@ function accountMenuView(current: UiState): string {
     ${feedbackHtml()}
     <div class="acct-list">${rows}</div>
     <div class="stack" style="margin-top:12px">
-      ${current.keyring.hasSeed ? '<button id="add-account">Add account</button>' : ''}
+      ${current.keyring.hasSeed ? '<button id="add-account">Add account</button>' : '<button id="add-seed">Add a Secret Recovery Phrase</button>'}
       <button id="import-account" class="secondary">Import account by private key</button>
       ${current.keyring.hasSeed ? '<button id="reveal-seed-btn" class="secondary">Reveal Secret Recovery Phrase</button>' : ''}
     </div>
+    ${current.keyring.hasSeed ? '' : '<p class="muted dim" style="margin-top:8px">This wallet predates the phrase-first rule: it has no Secret Recovery Phrase, so it cannot derive new accounts and has nothing to back up. Add a phrase to fix both - your imported accounts are kept.</p>'}
     <h2>Security</h2>
     <div class="card">
       <label>Lock after inactivity
@@ -1173,6 +1194,11 @@ function walletView(current: UiState): string {
       </div>
       <p class="muted dim bal-src">${refreshing ? 'Reading from' : 'Balances from'} ${copyChip(current.activeNetwork.rpcUrl, { display: current.activeNetwork.rpcUrl, title: 'Copy the endpoint these numbers were read from' })}<span class="dim">chain ${escapeHtml(current.activeNetwork.chainId)}</span></p>
     </div>
+    ${current.keyring.hasSeed ? '' : `
+    <div class="card">
+      <p class="muted" style="margin:0 0 8px">This wallet has no Secret Recovery Phrase - it cannot derive new accounts, and there is no phrase to back up or restore from.</p>
+      <button class="small" id="fix-seed" style="width:auto">Add a Secret Recovery Phrase</button>
+    </div>`}
     <nav class="tabs five">
       ${([['tokens', 'Tokens'], ['nfts', 'NFTs'], ['activity', 'Activity'], ['sites', 'Sites'], ['approvals', 'Approvals']] as const)
         .map(([name, label]) => {
@@ -1286,7 +1312,7 @@ function bind() {
   if (!state) return;
 
   // welcome
-  onClick('#go-create', () => { create = { step: 1, wordCount: 12, passphrase: '', mnemonic: '', saved: false, quiz: [] }; view = 'create'; feedback = ''; render(); });
+  onClick('#go-create', () => { create = { mode: 'create', step: 1, wordCount: 12, passphrase: '', mnemonic: '', saved: false, quiz: [] }; view = 'create'; feedback = ''; render(); });
   onClick('#go-import', () => { view = 'import'; feedback = ''; render(); });
 
   // locked
@@ -1307,6 +1333,15 @@ function bind() {
   bindWallet();
 }
 
+/** Enter the add-a-phrase flow for a wallet that predates the always-seed rule. */
+function startAddSeed() {
+  create = { mode: 'augment', step: 1, wordCount: 12, passphrase: '', mnemonic: '', saved: false, quiz: [] };
+  view = 'create';
+  menu = 'none';
+  feedback = '';
+  render();
+}
+
 function bindCreate() {
   if (view !== 'create' || !create) return;
   const flow = create;
@@ -1322,6 +1357,23 @@ function bindCreate() {
     feedback = '';
     render();
   });
+  // augment: same generate -> back up -> confirm steps, committing into the existing vault.
+  onSubmit('#augment-generate-form', async (values) => {
+    flow.wordCount = values.wordCount === '24' ? 24 : 12;
+    const { mnemonic } = await call<{ mnemonic: string }>('WALLET_GENERATE_MNEMONIC', { wordCount: flow.wordCount });
+    flow.mnemonic = mnemonic;
+    flow.step = 2;
+    feedback = '';
+    render();
+  });
+  // A phrase the user already holds is already backed up; no backup quiz for it.
+  onSubmit('#augment-paste-form', async (values) => {
+    await call('WALLET_ADD_SEED', { mnemonic: values.mnemonic });
+    create = null;
+    view = 'main';
+    await refresh('Secret Recovery Phrase added. Your first derived account is ready.');
+  });
+  onClick('#augment-cancel', () => { create = null; view = 'main'; menu = 'none'; feedback = ''; render(); });
   onClick('#seed-reveal', () => { flow.saved = true; render(); }); // reveal unblurs; the checkbox still gates Continue
   onClick('#seed-grid', () => { if (!flow.saved) { flow.saved = true; render(); } });
   onClick('#seed-copy', () => void copy(flow.mnemonic, 'Recovery phrase copied.'));
@@ -1333,19 +1385,23 @@ function bindCreate() {
     const words = flow.mnemonic.split(' ');
     const wrong = flow.quiz.some((index) => (values[`w${index}`] ?? '').trim().toLowerCase() !== words[index]);
     if (wrong) throw new Error('Those words do not match. Check your backup and try again.');
-    await call('WALLET_CREATE', { mnemonic: flow.mnemonic, passphrase: flow.passphrase });
+    if (flow.mode === 'augment') {
+      await call('WALLET_ADD_SEED', { mnemonic: flow.mnemonic });
+    } else {
+      await call('WALLET_CREATE', { mnemonic: flow.mnemonic, passphrase: flow.passphrase });
+    }
+    const done = flow.mode === 'augment' ? 'Secret Recovery Phrase added. Your first derived account is ready.' : 'Wallet created. Your first account is ready.';
     create = null;
     view = 'main';
-    await refresh('Wallet created. Your first account is ready.');
+    await refresh(done);
   });
   onClick('#confirm-back', () => { flow.step = 2; render(); });
 }
 
 function bindImport() {
   if (view !== 'import') return;
-  onData('[data-import-tab]', (value) => { importTab = value as typeof importTab; feedback = ''; render(); return false; });
   onSubmit('#import-seed-form', async (values) => { await call('WALLET_IMPORT_SEED', { mnemonic: values.mnemonic, passphrase: values.passphrase }); view = 'main'; await refresh('Wallet restored from your Secret Recovery Phrase.'); });
-  onSubmit('#import-key-form', async (values) => { await call('WALLET_IMPORT_KEY', { privateKey: values.privateKey, passphrase: values.passphrase }); view = 'main'; await refresh('Account imported.'); });
+  onSubmit('#import-key-form', async (values) => { await call('WALLET_IMPORT_KEY', { privateKey: values.privateKey }); view = 'main'; await refresh('Account imported.'); });
   onClick('#import-back', () => { view = 'main'; feedback = ''; render(); });
 }
 
@@ -1393,8 +1449,11 @@ function bindAccountMenu() {
     if (name === null) return false;
     return call('ACCOUNT_RENAME', { id, name });
   });
-  onClick('#add-account', () => void call('ACCOUNT_ADD').then(() => refresh('Derived a new account.')).catch((error: Error) => { setFeedback(error.message, true); render(); }));
-  onClick('#import-account', () => { view = 'import'; importTab = 'key'; menu = 'none'; feedback = ''; render(); });
+  onClick('#add-account', () => void call<{ address: string; index?: number }>('ACCOUNT_ADD')
+    .then(({ index }) => refresh(typeof index === 'number' ? `Derived a new account at m/44'/60'/0'/0/${index}.` : 'Derived a new account.'))
+    .catch((error: Error) => { setFeedback(error.message, true); render(); }));
+  onClick('#add-seed', startAddSeed);
+  onClick('#import-account', () => { view = 'import'; menu = 'none'; feedback = ''; render(); });
   onClick('#reveal-seed-btn', () => { reveal = { kind: 'seed' }; view = 'reveal-seed'; feedback = ''; render(); });
 }
 
@@ -1868,6 +1927,7 @@ function bindWallet() {
   onClick('#open-networks', () => { menu = 'network'; feedback = ''; render(); });
   onClick('#copy-address', () => state?.keyring.address && void copy(state.keyring.address, 'Address copied.'));
   onClick('#open-send', () => openSend({ kind: 'native' }));
+  onClick('#fix-seed', startAddSeed);
   onClick('#refresh-balances', () => void refreshBalances());
   onClick('#open-receive', () => void openReceive());
   onData('[data-send-token]', (address) => { openSend({ kind: 'erc20', asset: address as Hex }); return false; });

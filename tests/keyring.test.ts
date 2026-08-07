@@ -9,6 +9,7 @@ import {
 } from 'viem';
 import { describe, expect, it } from 'vitest';
 import {
+  addSeedToSecret,
   assertValidMnemonic,
   deriveKey,
   generateSeedPhrase,
@@ -16,6 +17,7 @@ import {
   keyAddress,
   mnemonicAddress,
   mnemonicPrivateKey,
+  nextHdIndex,
   normalizeMnemonic,
   openVault,
   resolveAccounts,
@@ -98,6 +100,63 @@ describe('vault sealing and account resolution', () => {
 
   it('requires a passphrase of at least 8 characters', async () => {
     await expect(sealVault({ mnemonic: null, hdIndices: [], importedKeys: [ANVIL_PRIVATE_KEY] }, 'short')).rejects.toThrow(/at least 8/);
+  });
+});
+
+describe('HD index allocation', () => {
+  it('derives sequential indices 0, 1, 2 as accounts are added', () => {
+    expect(nextHdIndex([])).toBe(0);
+    expect(nextHdIndex([0])).toBe(1);
+    expect(nextHdIndex([0, 1])).toBe(2);
+  });
+
+  it('re-fills the lowest gap after a removal, so no derived address is ever stranded', () => {
+    // remove index 1 from [0, 1, 2]: the next add must re-derive index 1 (same address,
+    // same funds), not jump to 3 and leave index 1's address unreachable forever
+    expect(nextHdIndex([0, 2])).toBe(1);
+    expect(nextHdIndex([1, 2])).toBe(0);
+    expect(nextHdIndex([2, 0, 1])).toBe(3); // order does not matter
+  });
+});
+
+describe('adding a seed to a legacy key-only wallet', () => {
+  // Anvil account #2's key - a standalone account unrelated to the seed's index 0.
+  const OTHER_KEY = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a' as Hex;
+  const OTHER_ADDRESS = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC' as Hex;
+  const keyOnly: VaultSecret = { mnemonic: null, hdIndices: [], importedKeys: [OTHER_KEY] };
+
+  it('adopts the phrase, derives index 0, and keeps the imported key untouched', () => {
+    const augmented = addSeedToSecret(keyOnly, ANVIL_MNEMONIC);
+    expect(augmented).toEqual({ mnemonic: ANVIL_MNEMONIC, hdIndices: [0], importedKeys: [OTHER_KEY] });
+    const { descriptors, keys } = resolveAccounts(augmented);
+    expect(descriptors).toEqual([
+      { type: 'hd', index: 0, address: ANVIL_ADDRESS },
+      { type: 'imported', address: OTHER_ADDRESS },
+    ]);
+    expect(keys.get(ANVIL_ADDRESS.toLowerCase())).toBe(ANVIL_PRIVATE_KEY);
+  });
+
+  it('folds an imported key that IS the seed\'s index-0 key into the HD account (no duplicate rows)', () => {
+    // The realistic dev case: Anvil key #0 was imported, then the Anvil mnemonic is added.
+    const augmented = addSeedToSecret({ mnemonic: null, hdIndices: [], importedKeys: [ANVIL_PRIVATE_KEY] }, ANVIL_MNEMONIC);
+    expect(augmented.importedKeys).toEqual([]);
+    expect(resolveAccounts(augmented).descriptors).toEqual([{ type: 'hd', index: 0, address: ANVIL_ADDRESS }]);
+  });
+
+  it('validates the phrase and refuses to replace an existing seed', () => {
+    expect(() => addSeedToSecret(keyOnly, 'test test test test test test test test test test test zoo')).toThrow(/not valid/);
+    const seeded: VaultSecret = { mnemonic: ANVIL_MNEMONIC, hdIndices: [0], importedKeys: [] };
+    expect(() => addSeedToSecret(seeded, generateSeedPhrase(12))).toThrow(/already has/);
+  });
+
+  it('round-trips through the vault envelope (the same reseal path the offscreen keyring uses)', async () => {
+    const { vault } = await sealVault(keyOnly, 'legacy-passphrase');
+    const opened = await openVault(vault, 'legacy-passphrase');
+    expect(opened.secret.mnemonic).toBeNull();
+    const augmented = addSeedToSecret(opened.secret, ANVIL_MNEMONIC);
+    const resealed = await sealVault(augmented, 'legacy-passphrase');
+    const reopened = await openVault(resealed.vault, 'legacy-passphrase');
+    expect(reopened.secret).toEqual(augmented);
   });
 });
 

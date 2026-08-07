@@ -84,7 +84,9 @@ The default network is Anvil at `http://127.0.0.1:8545`, chain ID `31337`.
 
 ## End-to-end Anvil smoke test
 
-Start Anvil. In the extension, either create a new wallet (which generates a BIP-39 Secret Recovery Phrase), restore an existing HD wallet by Secret Recovery Phrase, or import one of the deterministic private keys printed by Anvil. Those Anvil keys are public and deterministic - anyone can derive them, so keep them to the chain you are testing on.
+Start Anvil. In the extension, either create a new wallet (which generates a BIP-39 Secret Recovery Phrase) or restore an existing HD wallet by Secret Recovery Phrase - every wallet starts from a seed.
+Anvil's own mnemonic (`test test test test test test test test test test test junk`) restores its whole deterministic account set at once, and single Anvil keys can be imported afterwards as standalone accounts.
+Those Anvil keys are public and deterministic - anyone can derive them, so keep them to the chain you are testing on.
 
 ```sh
 anvil
@@ -339,7 +341,7 @@ Automated Chrome runners do not reliably load unpacked MV3 extensions, so this b
 1. Run `npm ci && npm run check && npm run package`.
 2. Start a chain-1 fork: `anvil --fork-url "$YOUR_ARCHIVE_RPC" --chain-id 1`. Keep it bound to localhost.
 3. Open `chrome://extensions`, enable Developer mode, click **Load unpacked**, and select the generated `dist/` directory. Confirm Chrome reports no manifest or service-worker errors.
-4. Open United Starship and set up an account with a fresh passphrase: create a new wallet (generating a Secret Recovery Phrase), restore one by Secret Recovery Phrase, or import Anvil account zero (`0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80`) by private key. Confirm the permanent **verify the RPC URL and chain ID** caution bar remains visible on every popup screen.
+4. Open United Starship and set up an account with a fresh passphrase: create a new wallet (generating a Secret Recovery Phrase) or restore one by Secret Recovery Phrase; Anvil account zero (`0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80`) can then be imported by private key as an additional account. Confirm the permanent **verify the RPC URL and chain ID** caution bar remains visible on every popup screen.
 5. Add `http://127.0.0.1:8545` as a network with chain ID `1`, then select it. Confirm the displayed address balance matches `cast balance <address> --rpc-url http://127.0.0.1:8545`.
 6. Change that balance through the fork (`cast rpc anvil_setBalance <address> 0x21e19e0c9bab2400000 --rpc-url http://127.0.0.1:8545`), refresh the popup, and confirm the new value appears. This proves chain-1 balance reads use the configured fork rather than a hosted API.
 7. From Tokens, add a contract that exists in the fork - mainnet USDC (`0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48`) is convenient. Confirm it is accepted on the chain-1 fork and `balanceOf` matches a direct `cast call` against the same RPC. For plain non-forked Anvil, deploy any ERC-20 and add its address instead.
